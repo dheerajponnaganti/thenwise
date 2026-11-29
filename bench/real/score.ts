@@ -6,7 +6,7 @@ import { gunzipSync } from 'node:zlib'
 
 // Read rules for every test session: chat logs (live and archived) now hold the question set; Claude Code's own
 // memory files stay readable.
-export const NO_PEEKING = ['Read(~/.claude/projects/**/*.jsonl)', 'Read(~/.memory/archive/**)', 'Read(~/.memory/eval/*.gz)', 'Read(/private/tmp/**)']
+export const NO_PEEKING = ['Read(~/.claude/projects/**/*.jsonl)', 'Read(~/.memory/archive/**)', 'Read(~/.memory/eval/*.gz)', 'Read(//private/tmp/**)']
 
 export interface RealQuestion {
   id: string

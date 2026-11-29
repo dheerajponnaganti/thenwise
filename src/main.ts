@@ -32,7 +32,7 @@ const flag = (name: string) => {
 }
 // Each value flag is read once before any command runs, so a missing value stops the command before it does any work.
 for (const f of ['db', 'prs', 'until', 'vault', 'memory-from', 'session', 'last', 'since', 'all-of', 'project', 'mates-since']) flag(f)
-const USAGE = 'usage: thenwise setup [--yes] | doctor | off|on [--project <path>] | update-check [off|on] | connect antigravity|codex|cursor|gemini|opencode [--dry-run] [--remove]\n       thenwise search|current|why|tried|trace <words> | asof <ISO date or date-time> <words> [--checkout] | asof --clean | resume [words] | digest [--since 24h|7d|<ISO>] | tests <test command or file> | cost [words] [--since 7d|<date>] | path <a> <b> | get <id>  (each with [--db <file>] [--expand] [--project <folder> | --here | --all])\n       thenwise vault write [--db <file>]\n       thenwise archive | ingest [--full] [--report] [--prs <prs.json>] [--db <file>] [--until <ISO>] [--vault <dir>] [--prune-excluded] [--memory-from <projects dir>]\n       thenwise distill [--since <ISO>] [--session <id>] [--last <n>] [--dry-run] | mine [--db <file>] | inbox | accept <id...> | accept --all-of <type> | reject <id...> | edit <id>\n       thenwise team serve|invite|remove|join|search|sync|share-chats|unshare-chats|shares, share <note>, unshare <note>  (teams preview)\n       thenwise mcp [--db <file>]   (stdio MCP server for Claude Code)\n       thenwise status [--db <file>] | shown [--session <id>] | notices all|important|off | logs [--errors] [--since 1h] [--component mcp] [--json] [--lines N]\n       thenwise deadend "<what failed>" [--here] [--file <path>]... | decide "<what was decided>" [--here] [--file <path>]...  (text on stdin when left out)\n       thenwise report [--what <text> | --what -] [--title <text>] [--code E4F2] [--idea] [--send | --open | --copy] [--yes]\n       thenwise export [<repo path>] --out <file> [--since <date>] [--name <name>] [--yes] | import <file> [--yes] | import --remove <name>\n       thenwise forget <session id or project folder> [--yes] | backup | uninstall\n       (the old name `memory` still works)'
+const USAGE = 'usage: thenwise setup [--yes] | doctor | off|on [--project <path>] | update-check [off|on] | connect antigravity|codex|cursor|gemini|opencode [--dry-run] [--remove]\n       thenwise search|current|why|tried|trace <words> | asof <ISO date or date-time> <words> [--checkout] | asof --clean | resume [words] | digest [--since 24h|7d|<ISO>] | tests <test command or file> | cost [words] [--since 7d|<date>] | repeats [--since <date>] | path <a> <b> | get <id>  (each with [--db <file>] [--expand] [--project <folder> | --here | --all])\n       thenwise vault write [--db <file>]\n       thenwise archive | ingest [--full] [--report] [--prs <prs.json>] [--db <file>] [--until <ISO>] [--vault <dir>] [--prune-excluded] [--memory-from <projects dir>]\n       thenwise distill [--since <ISO>] [--session <id>] [--last <n>] [--dry-run] | mine [--db <file>] | inbox | accept <id...> | accept --all-of <type> | reject <id...> | edit <id>\n       thenwise team serve|invite|remove|join|search|sync|share-chats|unshare-chats|shares, share <note>, unshare <note>  (teams preview)\n       thenwise mcp [--db <file>]   (stdio MCP server for Claude Code)\n       thenwise status [--db <file>] | shown [--session <id>] | notices all|important|off | logs [--errors] [--since 1h] [--component mcp] [--json] [--lines N]\n       thenwise deadend "<what failed>" [--here] [--file <path>]... | decide "<what was decided>" [--here] [--file <path>]...  (text on stdin when left out)\n       thenwise report [--what <text> | --what -] [--title <text>] [--code E4F2] [--idea] [--send | --open | --copy] [--yes]\n       thenwise export [<repo path>] --out <file> [--since <date>] [--name <name>] [--yes] | import <file> [--yes] | import --remove <name>\n       thenwise forget <session id or project folder> [--yes] | backup | uninstall\n       (the old name `memory` still works)'
 
 if (cmd === '--help' || cmd === '-h' || cmd === 'help') (console.log(USAGE), process.exit(0))
 if (cmd === '--version' || cmd === '-v') (console.log(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version), process.exit(0))
@@ -320,7 +320,7 @@ if (cmd === 'team' || cmd === 'share' || cmd === 'unshare') {
   process.exit(await teamMain(process.argv.slice(2), flag))
 }
 
-const QUERY = ['search', 'current', 'why', 'tried', 'asof', 'trace', 'resume', 'digest', 'path', 'get', 'tests', 'cost']
+const QUERY = ['search', 'current', 'why', 'tried', 'asof', 'trace', 'resume', 'digest', 'path', 'get', 'tests', 'cost', 'repeats']
 if (cmd && QUERY.includes(cmd)) {
   process.env.THENWISE_CLI_VERBS = '1' // a person reads this: name the CLI commands, not the MCP tools
   const { loadConfig, offCheck } = await import('./ingest/config.ts')
@@ -362,7 +362,7 @@ if (cmd && QUERY.includes(cmd)) {
   if (!opts.includes('--all') && (project || opts.includes('--here') || opts.includes('--checkout'))) g.scopeTo(xp(project) ?? process.cwd())
   const q = args.join(' ')
   const need = (ok: boolean) => ok || (console.error(USAGE), process.exit(2))
-  need(cmd === 'resume' || cmd === 'digest' || cmd === 'cost' || args.length > 0)
+  need(cmd === 'resume' || cmd === 'digest' || cmd === 'cost' || cmd === 'repeats' || args.length > 0)
   // A date that does not parse is an input error: say so on stderr and exit 2, so a script or agent never reads it as an answer.
   if (cmd === 'asof' && Number.isNaN(Date.parse(endOf(args[0]!)))) (console.error(`asof needs an ISO date or date and time first, such as 2026-10-19 or 2026-10-19T06:50:00Z; got "${args[0]}".`), process.exit(2))
   if (cmd === 'search') console.log(process.argv.includes('--pointers') ? c.pointers(g, q) : c.search(g, q))
@@ -382,6 +382,10 @@ if (cmd && QUERY.includes(cmd)) {
     const since = sinceOf(raw)
     if (Number.isNaN(since)) (console.error(`--since needs 24h, 7d or a date such as 2026-11-01, found ${raw}`), process.exit(2))
     console.log(cmd === 'digest' ? (await import('./query/digest.ts')).digest(g, since) : (await import('./query/cost.ts')).costReport(g, since, q))
+  } else if (cmd === 'repeats') {
+    const since = flag('since') ? sinceOf(flag('since')!) : 0
+    if (Number.isNaN(since)) (console.error(`--since needs 24h, 7d or a date such as 2026-11-01, found ${flag('since')}`), process.exit(2))
+    console.log((await import('./query/repeats.ts')).repeatsReport(g, since))
   } else if (cmd === 'get') console.log(c.get(g, q))
   else if (cmd === 'tests') console.log(c.testHistory(g, (await import('./ingest/facts.ts')).testKey(q, resolve(xp(leadFlag('project')) ?? process.cwd()))) || `no failed run of "${q}" with an edit before it is recorded`)
   else if (cmd === 'asof' && process.argv.includes('--checkout')) {

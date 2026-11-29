@@ -242,6 +242,16 @@ export class Graph {
     return v
   }
   /** The innermost known checkout (or the scope) that holds a path, '' when none. A path without its drive letter matches too. */
+  /** A path as `<repo>:<path from the checkout top>`, the same in every clone and worktree of a repo; the path itself
+   * when it is in no known checkout. */
+  anchorOf(path: string): string {
+    const p = normPath(path)
+    const top = this.topOf(p)
+    if (!top) return p
+    const ids = [...(this.ids[top] ?? [])].sort()
+
+    return `${ids[0] ?? top}:${p.slice(top.length + 1)}`
+  }
   topOf(path: string): string {
     if (!this.roots) this.buildRoots()
     const bare = (k: string) => k.replace(/^[A-Za-z]:(?=\/)/, '')

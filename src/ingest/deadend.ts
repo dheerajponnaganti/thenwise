@@ -3,6 +3,9 @@
 
 import { createHash } from 'node:crypto'
 
+import { testKey } from './facts.ts'
+import { isTestPath, normLine } from './traps.ts'
+
 const STRONG = /\b(?:reverted|rolled back|gave up|did not work|didn'?t work|does not work anymore|made it worse|too slow|abandoned|not wanted)\b/i
 // Common in plain design talk ("use X instead of Y"), so they count only next to a past-attempt cue.
 const WEAK = /\b(?:broke|dropped|went back to|replaced by|instead of)\b/i
@@ -42,54 +45,94 @@ export type DeadEndKind = 'undone' | 'failed-test' | 'marked' | 'phrase'
 export interface Structural {
   text: string
   kind: DeadEndKind
-  file?: string
-  lines?: string[] // what the failed edit brought in: the approach, for a trap card
-  cmd?: string // the test command that failed after it
+  files?: string[] // what failed: the file an undone edit was in, or the source files a failing test ran over
+  lines?: Record<string, string[]> // per file, what the failed edits brought in: the approach, for a trap card's holds
+  cmd?: string // the test command that failed
+  code?: Record<string, string> // per file, the code as it stood when the test failed
+  test?: string // the failing test's source, when the session wrote or edited it
+  output?: string // what the failed run printed: the failing test, its assertion and its values
 }
 
 const alias = (p: string) => p.split('/').slice(-2).join('/')
 const short = (id: string) => id.slice(0, 8)
+const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 3)}...` : s)
+const CODE_MAX = 6000 // failed code on one card, all files
+const TEST_MAX = 3000 // test source on one card
+const LINES_MAX = 40 // lines per file a later edit is checked against
+
+type Change = { file: string; oldHash: string; newHash: string; at: string; added?: string[]; text?: string; whole?: boolean }
+type Run = { at: string; failed: boolean; cmd?: string; output?: string }
+
+/** Each file's text as of the end of `before`: the file as its last change left it, else the new text of its changes in
+ * `span`. Cut to `max` characters over all files, in order. */
+function textsOf(files: string[], before: Change[], span: Change[], max: number): Record<string, string> {
+  const out: Record<string, string> = {}
+  let left = max
+  for (const f of files) {
+    const last = before.filter((c) => c.file === f).pop()
+    const t = last?.whole ? last.text! : span.filter((c) => c.file === f && c.text).map((c) => c.text).join('\n...\n')
+    if (!t || left <= 0) continue
+    out[f] = t.slice(0, left)
+    left -= out[f]!.length
+  }
+  return out
+}
 
 /**
  * Dead ends from what happened in one session, not from what was said: an edit that a later edit puts back (the new
- * text hashes to an earlier old text), and a failed test run followed by work on another file. Keyed by the later
- * turn. Sessions do not cross: an undo next week is a new decision, not this attempt failing.
+ * text hashes to an earlier old text), and a test that fails and never passes again in the session. That one is keyed by
+ * the turn of its last failing run and names the source files edited since the test last passed. Sessions do not cross:
+ * an undo next week is a new decision, not this attempt failing.
  */
-export function structural(turns: { id: string; prompt?: string; changes?: { file: string; oldHash: string; newHash: string; at: string; added?: string[] }[]; tests?: { at: string; failed: boolean; cmd?: string; error?: string }[] }[]): Map<string, Structural> {
+export function structural(turns: { id: string; changes?: Change[]; tests?: Run[] }[], cwd = ''): Map<string, Structural> {
   const out = new Map<string, Structural>()
-  // What was being tried: the prompt of the turn that made the edit, so the line names the approach, not only the file.
-  const asked = new Map(turns.map((t) => [t.id, (t.prompt ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)]))
-  const forWhat = (turn: string | undefined) => (turn && asked.get(turn) ? ` for "${asked.get(turn)}"` : '')
-  let editTurn: string | undefined // the turn that made the last edit
-  let failedTurn: string | undefined // the turn that made the edit before a failed run
-  let failedCmd = ''
-  let failedErr = '' // the failed run's first error line: why it failed
+  // A test file by its path inside the project: a folder named test above the project makes no file a test.
+  const top = cwd.replace(/\\/g, '/').replace(/\/+$/, '')
+  const isTest = (f: string) => isTestPath(top && f.startsWith(`${top}/`) ? f.slice(top.length + 1) : f.split('/').slice(-3).join('/'))
   const seen = new Map<string, { hash: string; turn: string; added?: string[] }[]>() // file -> earlier old texts
-  let editAdded: string[] | undefined // what the last edit brought in
-  let failedAdded: string[] | undefined // what the edit before a failed run brought in
-  let lastEdited: string | undefined
-  let failedAfter: string | undefined // the file edited before a failed run
+  const edits: Change[] = []
+  const passed = new Map<string, number>() // test -> edits made before its last clean run
+  const red = new Map<string, { turn: string; run: Run; from: number; upto: number }>() // test -> its last run, while failing
   for (const t of turns) {
     const events = [...(t.changes ?? []).map((c) => ({ at: c.at, c })), ...(t.tests ?? []).map((x) => ({ at: x.at, x }))].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
     for (const e of events) {
       if ('x' in e) {
-        // Copied now: a later edit to the same file must not take the failed run's edit and turn.
-        if (e.x!.failed && lastEdited) (failedAfter = lastEdited), (failedCmd = e.x!.cmd ?? ''), (failedErr = e.x!.error ?? ''), (failedTurn = editTurn), (failedAdded = editAdded)
-        else if (!e.x!.failed) failedAfter = undefined
+        const key = testKey(e.x!.cmd ?? '', cwd)
+        if (e.x!.failed) red.set(key, { turn: t.id, run: e.x!, from: passed.get(key) ?? 0, upto: edits.length })
+        else (passed.set(key, edits.length), red.delete(key))
         continue
       }
       const c = e.c!
       const before = seen.get(c.file) ?? []
       const back = c.newHash ? before.find((b) => b.hash === c.newHash && b.turn !== t.id) : undefined
-      if (back && !out.has(t.id)) out.set(t.id, { text: `undone edit to ${alias(c.file)}${forWhat(back.turn)} (made in turn ${short(back.turn)}, put back in turn ${short(t.id)})`, kind: 'undone', file: c.file, ...(back.added?.length ? { lines: back.added } : {}) })
+      if (back && !out.has(t.id)) out.set(t.id, { text: `undone edit to ${alias(c.file)} (made in turn ${short(back.turn)}, put back in turn ${short(t.id)})`, kind: 'undone', files: [c.file], ...(back.added?.length ? { lines: { [c.file]: back.added.slice(0, LINES_MAX) } } : {}) })
       if (c.oldHash) seen.set(c.file, [...before, { hash: c.oldHash, turn: t.id, added: c.added }])
-      // The text cuts the command to 60 characters; `cmd` keeps it whole, since the stop hook asks the agent to run it.
-      if (failedAfter && c.file !== failedAfter && !out.has(t.id)) out.set(t.id, { text: `tests failed${failedCmd ? ` (${failedCmd.slice(0, 60)}${failedErr ? `: ${failedErr}` : ''})` : ''} after editing ${alias(failedAfter)}${forWhat(failedTurn)}; moved on to ${alias(c.file)}`, kind: 'failed-test', file: failedAfter, ...(failedAdded?.length ? { lines: failedAdded } : {}), ...(failedCmd ? { cmd: failedCmd } : {}) })
-      if (failedAfter && c.file !== failedAfter) failedAfter = undefined
-      lastEdited = c.file
-      editTurn = t.id
-      editAdded = c.added
+      edits.push(c)
     }
+  }
+  // A test the session left failing, newest first: a turn keeps one dead end.
+  for (const r of [...red.values()].sort((a, b) => b.upto - a.upto)) {
+    const before = edits.slice(0, r.upto)
+    const span = edits.slice(r.from, r.upto)
+    const files = [...new Set(span.map((c) => c.file).filter((f) => !isTest(f)))]
+    if (out.has(r.turn) || !files.length) continue
+    const cmd = r.run.cmd ?? ''
+    // The test's own file: one the command names that the session wrote, else the tests it edited since the last pass.
+    const named = [...new Set(before.map((c) => c.file).filter((f) => isTest(f) && cmd.includes(f.split('/').pop()!)))]
+    const tests = named.length ? named : [...new Set(span.map((c) => c.file).filter(isTest))]
+    const whole = textsOf(files, before, span, Infinity)
+    const code = textsOf(files, before, span, CODE_MAX)
+    const test = Object.entries(textsOf(tests, before, span, TEST_MAX)).map(([f, t]) => `// ${alias(f)}\n${t}`).join('\n\n').slice(0, TEST_MAX)
+    // What the edits brought in that the failed code still had.
+    const lines = Object.fromEntries(files.map((f) => {
+      const has = whole[f] === undefined ? undefined : new Set(whole[f]!.split('\n').map(normLine))
+      return [f, [...new Set(span.filter((c) => c.file === f).flatMap((c) => c.added ?? []))].filter((l) => !has || has.has(l)).slice(0, LINES_MAX)]
+    }))
+    const cause = r.run.output?.replace(/\s+/g, ' ').trim()
+    out.set(r.turn, {
+      text: `test failed${cause ? `: ${cut(cause, 240)}` : ''}${cmd ? ` (${cut(cmd, 60)})` : ''} after editing ${files.map(alias).join(', ')}`,
+      kind: 'failed-test', files, lines, ...(cmd ? { cmd } : {}), ...(Object.keys(code).length ? { code } : {}), ...(test ? { test } : {}), ...(r.run.output ? { output: r.run.output } : {}),
+    })
   }
 
   return out

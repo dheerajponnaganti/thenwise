@@ -24,6 +24,7 @@ export const isFix = (subject: string, body: string) =>
 export interface Trap { files: Record<string, string[]>; tests: string[] }
 
 const TEST_FILE = /(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.[cm]?[jt]sx?$|_test\.(go|py)$|(^|\/)test_[^/]+\.py$/
+export const isTestPath = (f: string) => TEST_FILE.test(f)
 // Built or generated files say nothing about an approach.
 const SKIP = /(^|\/)(dist|plugin|build|node_modules|vendor)\/|(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|go\.sum)$|\.(min\.js|map|snap|svg|png|jpg)$/
 const LINES_PER_FILE = 6

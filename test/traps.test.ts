@@ -125,7 +125,7 @@ test('a failed edit in a session leaves a trap card: the lines it brought in and
     assert.equal(cards.length, 1, JSON.stringify(cards))
     assert.deepEqual(cards[0]!.lines, ['export const held = (cmd: string) => cmd.includes(".env") && isReadCommand(cmd)'])
     assert.deepEqual(cards[0]!.tests, ['npm test'])
-    assert.match(cards[0]!.why, /tests failed \(npm test: 1 failing: cat > \.env is a write\) after editing .*guard\.ts/, 'the dead end says why it failed')
+    assert.match(cards[0]!.why, /test failed: 1 failing: cat > \.env is a write \(npm test\) after editing .*guard\.ts/, 'the dead end says why it failed')
     // A fresh clone the store never ingested finds the same card, by the repo's root commit.
     const fresh = join(w.home, 'fresh')
     wgit(w.home, 'clone', '-q', dir, fresh)
@@ -136,7 +136,7 @@ test('a failed edit in a session leaves a trap card: the lines it brought in and
     const { runHook } = await import('../src/hooks/hook.ts')
     const env = { dir: w.memDir, cli: join(process.cwd(), 'src/cli.ts') }
     const first = runHook('prompt', { session_id: 'n1', cwd: dir, prompt: 'Make the guard hold reads of .env files and other secret files.' }, env)
-    assert.match(first, /<memory-trap[\s\S]*tests failed \(npm test: 1 failing: cat > \.env is a write\)[\s\S]*memory_read turn:u0/)
+    assert.match(first, /<memory-trap[\s\S]*test failed: 1 failing: cat > \.env is a write \(npm test\)[\s\S]*memory_read turn:u0/)
     assert.ok(!runHook('prompt', { session_id: 'n1', cwd: dir, prompt: 'Make the guard hold reads of .env files and other secret files.' }, env).includes('memory-trap'), 'once per session')
     assert.ok(!runHook('prompt', { session_id: 'n2', cwd: dir, prompt: 'Add a dark mode toggle to the settings page footer.' }, env).includes('memory-trap'), 'an unrelated task hears nothing')
     const common = 'Make the settings page show a dark mode toggle, a language picker and a font size slider, then write a short test after editing.'
@@ -366,6 +366,65 @@ test('the stop reminder names only tests this checkout has', async () => {
     assert.match(gone, /the tests that cover the files below/)
     card('here', 'node --test test/here.test.mjs')
     assert.match(JSON.parse(runHook('stop', { session_id: 'here', cwd: dir, hook_event_name: 'Stop' }, env)).reason, /run `node --test test\/here\.test\.mjs`/)
+  } finally {
+    w.destroy()
+  }
+})
+
+/** One chat's lines: each step is a prompt and its tool calls with their results, as Claude Code writes them. */
+function chatRows(cwd: string, sid: string, steps: { at: string; prompt?: string; calls: { id: string; name: string; input: object; out?: string; error?: boolean; result?: object }[] }[]): string {
+  const base = { cwd, sessionId: sid, entrypoint: 'cli' }
+  const rows: object[] = []
+  for (const [i, s] of steps.entries()) {
+    if (s.prompt) rows.push({ type: 'user', uuid: `${sid}-u${i}`, timestamp: s.at, ...base, message: { role: 'user', content: s.prompt } })
+    rows.push({ type: 'assistant', uuid: `${sid}-a${i}`, timestamp: s.at, ...base, message: { role: 'assistant', content: s.calls.map((c) => ({ type: 'tool_use', id: c.id, name: c.name, input: c.input })) } })
+    for (const c of s.calls) rows.push({ type: 'user', uuid: `${sid}-r${c.id}`, timestamp: s.at, ...base, ...(c.result ? { toolUseResult: c.result } : {}), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: c.id, content: c.out ?? 'ok', is_error: !!c.error }] } })
+  }
+  return `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`
+}
+
+test('a piped test run that exits 0 but prints a failing summary is a failed run, for every runner', async () => {
+  const { parseSession } = await import('../src/ingest/transcript.ts')
+  const outs = ['ok 1 - a\nnot ok 2 - b\n# pass 1\n# fail 2', 'ℹ tests 3\nℹ pass 1\nℹ fail 2', '  1 passing (4ms)\n  2 failing', 'Tests:       2 failed, 1 passed, 3 total', ' Tests  2 failed | 1 passed (3)', '=========== 2 failed, 1 passed in 0.12s ===========', '--- FAIL: TestTrim (0.00s)\nFAIL\texample.com/trim\t0.01s', 'test result: FAILED. 1 passed; 2 failed; 0 ignored']
+  for (const out of outs) {
+    const s = parseSession(chatRows('/p', 's', [{ at: '2026-10-20T10:00:00Z', prompt: 'run them', calls: [{ id: 't1', name: 'Bash', input: { command: 'npm test 2>&1 | tail -20' }, out }] }]).split('\n'), 's', '/home')
+    assert.equal(s.turns[0]!.tests[0]!.failed, true, out)
+  }
+  const green = parseSession(chatRows('/p', 's', [{ at: '2026-10-20T10:00:00Z', prompt: 'run them', calls: [{ id: 't1', name: 'Bash', input: { command: 'npm test | tail' }, out: '# pass 3\n# fail 0' }] }]).split('\n'), 's', '/home')
+  assert.equal(green.turns[0]!.tests[0]!.failed, false, 'a summary of no failures is a pass')
+})
+
+const TRIM_SRC = "export function trimmed(ran: Ran) {\n  const text = cut(ran.text, 4000)\n  return bash({ isError: true, result: text, text })\n}\n"
+const TRIM_TEST = "test('a long result is trimmed', () => {\n  assert.equal(trimmed(long).result.length, 4000)\n})\n"
+const TAP_FAIL = "TAP version 13\n# Subtest: a long result is trimmed\nnot ok 1 - a long result is trimmed\n  ---\n  duration_ms: 1.2\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n\n    9000 !== 4000\n\n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: 4000\n  actual: 9000\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file:///p/test/trimmer.test.ts:2:10)\n  ...\n1..1\n# pass 0\n# fail 1"
+
+test('a session that ends at a failing run keeps its evidence on the card: the failed code, the test and its assertion; update equals rebuild', async () => {
+  const { World } = await import('./world.ts')
+  const w = new World()
+  try {
+    const src = join(w.proj, 'src/trimmer.tsx')
+    const tst = join(w.proj, 'test/trimmer.test.ts')
+    const file = w.chatPath('td11')
+    mkdirSync(join(file, '..'), { recursive: true })
+    const write = { at: '2026-10-20T10:00:00Z', prompt: 'trim long tool results', calls: [{ id: 'w1', name: 'Write', input: { file_path: src, content: TRIM_SRC } }, { id: 'w2', name: 'Write', input: { file_path: tst, content: TRIM_TEST } }] }
+    writeFileSync(file, chatRows(w.proj, 'td11', [write]))
+    w.archive()
+    w.ingest('inc.db')
+    // The run is piped, so it exits 0; the chat ends there.
+    writeFileSync(file, chatRows(w.proj, 'td11', [write, { at: '2026-10-20T10:02:00Z', calls: [{ id: 't1', name: 'Bash', input: { command: 'node --test test/trimmer.test.ts 2>&1 | tail -30' }, out: TAP_FAIL }] }]))
+    w.archive()
+    const r = w.both()
+    assert.equal(r.a, r.b, 'an update stores the same card as a rebuild')
+    const db = new DatabaseSync(w.path('full.db'), { readOnly: true })
+    const row = db.prepare("SELECT extra FROM nodes WHERE id = 'turn:td11-u0'").get() as { extra: string }
+    db.close()
+    const x = JSON.parse(row.extra) as { deadEndKind: string; trap: { code: Record<string, string>; test: string; output: string; cmd: string } }
+    assert.equal(x.deadEndKind, 'failed-test')
+    assert.match(Object.values(x.trap.code).join('\n'), /bash\(\{ isError: true, result: text, text \}\)/, 'the failed code')
+    assert.deepEqual(Object.keys(x.trap.code).map((f) => f.split('/').pop()), ['trimmer.tsx'], 'the test file is no failed code')
+    assert.match(x.trap.test, /trimmed\(long\)\.result\.length, 4000/, 'the test source')
+    assert.match(x.trap.output, /not ok 1 - a long result is trimmed[\s\S]*Expected values to be strictly equal[\s\S]*9000 !== 4000/, 'the failing test, its assertion and its values')
+    assert.equal(x.trap.cmd, 'node --test test/trimmer.test.ts 2>&1 | tail -30')
   } finally {
     w.destroy()
   }

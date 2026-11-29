@@ -34,17 +34,17 @@ test('R11-H1: an edit put back three turns later is an undone dead end, naming b
   const p = part(chat('u', [{ prompt: 'try a lock', edits: [['/x/p/src/a.ts', 'let v = 1', 'let v = lock(1)']] }, { prompt: 'look at b' }, { prompt: 'more' }, { prompt: 'drop the lock', edits: [['/x/p/src/a.ts', 'let v = lock(1)', 'let v = 1']] }]), 'u')
   const t = turnOf(p, 'u-3')
   assert.equal(t.extra.deadEndKind, 'undone')
-  assert.match(String(t.extra.deadEnd), /^undone edit to src\/a\.ts for "try a lock" \(made in turn u-0, put back in turn u-3\)$/)
+  assert.match(String(t.extra.deadEnd), /^undone edit to src\/a\.ts \(made in turn u-0, put back in turn u-3\)$/)
   assert.ok(p.edges.some((e) => e.src === 'turn:u-3' && e.dst === 'file:/x/p/src/a.ts' && e.kind === 'dead_end'))
   assert.equal(turnOf(p, 'u-0').extra.deadEnd, undefined)
 })
 
-test('R11-H2 R11-B2: tests that fail after an edit, then work on another file, is a failed-test dead end; a failure alone is not', () => {
+test('R11-H2 R11-B2: a test that fails after an edit and never passes again in the session is a failed-test dead end; red then green is not', () => {
   const p = part(chat('f', [{ prompt: 'change a', edits: [['/x/p/src/a.ts', 'x', 'y']], test: 'fail' }, { prompt: 'try b instead', edits: [['/x/p/src/b.ts', 'p', 'q']] }]), 'f')
-  assert.equal(turnOf(p, 'f-1').extra.deadEndKind, 'failed-test')
-  assert.match(String(turnOf(p, 'f-1').extra.deadEnd), /tests failed \(npm test: 1 failing\) after editing src\/a\.ts for "change a"; moved on to src\/b\.ts/)
+  assert.equal(turnOf(p, 'f-0').extra.deadEndKind, 'failed-test')
+  assert.match(String(turnOf(p, 'f-0').extra.deadEnd), /^test failed: 1 failing \(npm test\) after editing src\/a\.ts$/)
   const quiet = part(chat('g', [{ prompt: 'change a', edits: [['/x/p/src/a.ts', 'x', 'y']], test: 'fail' }, { prompt: 'explain the failure' }]), 'g')
-  assert.ok(quiet.nodes.every((n) => !n.extra.deadEnd))
+  assert.equal(turnOf(quiet, 'g-0').extra.deadEndKind, 'failed-test', 'a session that ends red keeps its failure')
   const fixed = part(chat('k', [{ prompt: 'change a', edits: [['/x/p/src/a.ts', 'x', 'y']], test: 'fail' }, { prompt: 'fix a', edits: [['/x/p/src/a.ts', 'y', 'z']], test: 'pass' }, { prompt: 'now b', edits: [['/x/p/src/b.ts', 'p', 'q']] }]), 'k')
   assert.ok(fixed.nodes.every((n) => !n.extra.deadEnd), 'fixed and green, then other work: no dead end')
 })

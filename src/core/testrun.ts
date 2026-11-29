@@ -61,3 +61,8 @@ const testPart = (p: string) => {
   const w = runWords(p.trim().replace(/^\(+/, '').replace(/^cd\s+\S+\s*$/, ''))
   return RUNNER.test(w.join(' ')) || nodeTest(w)
 }
+
+/** A runner's own summary of a failed run: node (`# fail 2`, `ℹ fail 2`), mocha (`2 failing`), jest and vitest
+ * (`Tests: 2 failed`), pytest (`2 failed, 3 passed in 0.1s`, `FAILED tests/...`), go (`--- FAIL:`, `FAIL`) and cargo
+ * (`test result: FAILED`). A run piped through `| tail` exits 0 whatever its tests did, so this is its only sign. */
+export const FAIL_SUMMARY = /^\s*[#ℹ]\s*fail\s+[1-9]\d*\s*$|^\s*[1-9]\d* failing\b|^\s*Tests?:?\s+(?:.*?\D)?[1-9]\d* failed\b|^[=\s]*(?:.*?\D)?[1-9]\d* failed\b.*\bin [\d.]+m?s\b|^(?:--- FAIL:|FAIL(?:\s|$)|FAILED\s)|^test result: FAILED\b/m

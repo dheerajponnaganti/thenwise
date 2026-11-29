@@ -73,7 +73,9 @@ export interface IngestOptions {
 // 7 (0.3.0): turns keep their edits and test runs, for the `changes` and `tests` tables.
 // 8 (0.3.0): sessions keep their cost and its running total over time; an edit whose call failed is no edit (#78).
 // 11 (0.5.0): the meta keeps each checkout's repo ids (remotes and root commits), so clones and worktrees share a file's history. Dead ends also name the prompt and test command behind them.
-export const STATE_VERSION = 11
+// 12 (0.5.0): a piped test run that prints a failing summary is a failed run. A failed-test dead end is a test the session
+//   left failing, on the files edited since it last passed, and its trap card keeps the failed code, the test and its output.
+export const STATE_VERSION = 12
 /** The layout of graph.db. A store with no entry has the first layout, which is 1. */
 // 2: emoji and other symbols are indexed as words.
 // 3: the layout of 2. Thenwise 0.3.2 and older refuse a newer format, so they stop rebuilding a store a newer one wrote (#137).

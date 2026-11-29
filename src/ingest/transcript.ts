@@ -2,7 +2,7 @@
 
 import { keyLine, normLine } from './traps.ts'
 import { createHash } from 'node:crypto'
-import { commandParts, isTestRun } from '../core/testrun.ts'
+import { commandParts, FAIL_SUMMARY, isTestRun } from '../core/testrun.ts'
 import { posix } from 'node:path'
 import { crc32, gunzipSync, inflateRawSync } from 'node:zlib'
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
@@ -20,13 +20,35 @@ export function errorLine(out: string): string | undefined {
   return hit ? hit.replace(/\s+/g, ' ').slice(0, 160) : undefined
 }
 
+// Where a failing test's report starts: its name line (node, TAP, jest, pytest, go) or its first assertion or error.
+const FAIL_START = /^(?:✖|✗|×|not ok\b|●|FAIL(?:ED)?\b|--- FAIL|_{3,} \S|E {2,}|\S.*\bAssertionError\b|\S.*\bError:)/
+// TAP and node bookkeeping lines that say nothing about the failure.
+const FAIL_NOISE = /^(?:at\s|✔|ok\s|PASS\b|---$|\.\.\.$|duration_ms:|type:|failureType:|location:|code:|operator:|generatedMessage:|\^+$|node:internal)/
+/** What a failed run printed about its failure: the failing test's name line, its assertion and its values, up to 800
+ * characters, with stack frames left out. Else the run's error line. */
+export function failExcerpt(out: string): string | undefined {
+  const lines = out.split('\n').map((l) => l.trim())
+  const start = lines.findIndex((l) => FAIL_START.test(l))
+  if (start < 0) return errorLine(out)
+  let text = ''
+  for (const l of lines.slice(start)) {
+    if (/^stack:/.test(l)) break // the rest of a TAP entry is its stack
+    if (!l || FAIL_NOISE.test(l)) continue
+    if (text.length + l.length + 1 > 800) break
+    text += `${text ? '\n' : ''}${l}`
+  }
+  return text || errorLine(out)
+}
+
 /** The lines an edit brings in that were not there before, long enough to name an approach: what a trap card keeps when the
- * edit turns out to be a dead end. At most six. */
+ * edit turns out to be a dead end. */
 export function addedLines(before: unknown, after: unknown): string[] {
   if (typeof after !== 'string') return []
   const old = new Set(typeof before === 'string' ? before.split('\n').map(normLine) : [])
-  return [...new Set(after.split('\n').map(normLine))].filter((l) => keyLine(l) && !old.has(l)).slice(0, 6)
+  return [...new Set(after.split('\n').map(normLine))].filter((l) => keyLine(l) && !old.has(l))
 }
+// A file text longer than this is not kept for a trap card's failed code.
+const TEXT_MAX = 200_000
 
 export interface Turn {
   id: string
@@ -41,10 +63,11 @@ export interface Turn {
   commitMsgs: { subject: string; at: string }[] // first -m line of each `git commit`
   commitShas: Set<string> // short shas printed by `git commit`
   prUrls: Set<string> // urls printed by `gh pr create`
-  /** Each file change as hashes of the text before and after (no text kept), in order: an undo shows as a hash coming back. */
-  changes: { file: string; oldHash: string; newHash: string; at: string; added?: string[] }[]
-  /** Each test run, its command (cut to 200 characters) and whether it failed. */
-  tests: { at: string; failed: boolean; cmd?: string; error?: string }[]
+  /** Each file change as hashes of the text before and after, in order: an undo shows as a hash coming back. `text` is the
+   * file as the change left it (`whole`), or only the change's new text when the file before it is unknown. */
+  changes: { file: string; oldHash: string; newHash: string; at: string; added?: string[]; text?: string; whole?: boolean }[]
+  /** Each test run, its command (cut to 200 characters), whether it failed, and for a failure what it printed about it. */
+  tests: { at: string; failed: boolean; cmd?: string; output?: string }[]
   /** The tool stopped this turn: a usage or rate limit, or an API error. Its text is not part of the reply. */
   cutOff?: { at: string; text: string }
 }
@@ -289,11 +312,12 @@ export function parseSession(text: string | Iterable<string>, id: string, home: 
   let pastCut = false
   const run: CostRun = { base: { input: 0, cached: 0, output: 0 }, last: undefined, start: undefined }
   // `cmd` is a test run the call makes, whatever else it does: `npm test && git commit` is a commit and a test run.
-  const pending = new Map<string, { turn: Turn; kind: 'commit' | 'pr' | 'agent' | 'test' | 'edit'; at?: string; cmd?: string; msg?: Turn['commitMsgs'][number]; pr?: boolean; proof?: ('commit' | 'pr')[][]; file?: string; changes?: Turn['changes']; written?: string }>()
+  const pending = new Map<string, { turn: Turn; kind: 'commit' | 'pr' | 'agent' | 'test' | 'edit'; at?: string; cmd?: string; msg?: Turn['commitMsgs'][number]; pr?: boolean; proof?: ('commit' | 'pr')[][]; file?: string; changes?: Turn['changes']; written?: string; parts?: { old: string; new: string; all: boolean }[] }>()
   // Edit calls per turn and file still standing: a failed call (denied, or its text not found) changed nothing.
   const editCalls = new Map<Turn, Map<string, number>>()
   const open = new Map<string, { turn: Turn; name: string; detail: string; at: string }>() // tool calls with no result yet
   let turn: Turn | null = null
+  const known = new Map<string, string>() // file -> its text after the last edit that left it known
   for (const line of typeof text === 'string' ? text.split('\n') : text) {
     let d: any
     try {
@@ -343,7 +367,13 @@ export function parseSession(text: string | Iterable<string>, id: string, home: 
               if (b.is_error !== true) {
                 // A Write over a file: the result holds the file before it, so lines it already had are not what it brought in.
                 const r = d.toolUseResult
-                if (typeof e.written === 'string' && typeof r?.originalFile === 'string' && typeof r.filePath === 'string' && normalizePath(r.filePath, home, s.cwd || '/') === e.file) for (const c of e.changes!) c.added = addedLines(r.originalFile, e.written)
+                const before = typeof r?.originalFile === 'string' && typeof r.filePath === 'string' && normalizePath(r.filePath, home, s.cwd || '/') === e.file ? r.originalFile as string : undefined
+                if (typeof e.written === 'string' && before !== undefined) for (const c of e.changes!) c.added = addedLines(before, e.written)
+                // The file as this edit left it, when its text before is known: a failed run's card shows it.
+                let after: string | undefined = e.written ?? before ?? known.get(e.file!)
+                for (const p of e.parts ?? []) after = after !== undefined && p.old && after.includes(p.old) ? (p.all ? after.split(p.old).join(p.new) : after.replace(p.old, () => p.new)) : undefined
+                if (after !== undefined && after.length <= TEXT_MAX) (known.set(e.file!, after), e.changes!.forEach((c) => ((c.text = after), (c.whole = true))))
+                else (known.delete(e.file!), e.changes!.forEach((c, k) => (c.text = e.parts?.[k]?.new)))
                 continue
               }
               const n = (editCalls.get(e.turn)?.get(e.file!) ?? 1) - 1
@@ -356,8 +386,10 @@ export function parseSession(text: string | Iterable<string>, id: string, home: 
           const out = textOf(b.content)
           // A nonzero exit is the tests' only when no later command in their && chain shows it ran.
           const passed = !!hit.proof?.every((after) => after.some((k) => RAN[k].test(out)))
-          const failed = b.is_error === true && !passed
-          if (hit.cmd) hit.turn.tests.push({ at: hit.at ?? hit.turn.at, failed, cmd: hit.cmd, ...(failed && errorLine(out) ? { error: errorLine(out) } : {}) })
+          // A run piped through `| tail` exits 0 whatever its tests did: the runner's own summary says it failed.
+          const failed = (b.is_error === true || FAIL_SUMMARY.test(out)) && !passed
+          const output = failed ? failExcerpt(out) : undefined
+          if (hit.cmd) hit.turn.tests.push({ at: hit.at ?? hit.turn.at, failed, cmd: hit.cmd, ...(output ? { output } : {}) })
           if (hit.kind === 'agent') {
             const report = agentReport(out).slice(0, 8000) // a subagent's report to the turn that asked
             if (report) (hit.turn.reply.push(report), hit.turn.agentReports.push(report))
@@ -408,7 +440,8 @@ export function parseSession(text: string | Iterable<string>, id: string, home: 
           if (turn && edit && typeof b.id === 'string') {
             const calls = editCalls.get(turn) ?? editCalls.set(turn, new Map()).get(turn)!
             calls.set(p, (calls.get(p) ?? 0) + 1)
-            pending.set(b.id, { turn, kind: 'edit', file: p, changes: made, ...(b.name === 'Write' && typeof inp.content === 'string' ? { written: inp.content } : {}) })
+            const parts = b.name === 'Edit' ? [inp] : b.name === 'MultiEdit' && Array.isArray(inp.edits) ? inp.edits : []
+            pending.set(b.id, { turn, kind: 'edit', file: p, changes: made, ...(b.name === 'Write' && typeof inp.content === 'string' ? { written: inp.content } : {}), ...(parts.length ? { parts: parts.map((x: any) => ({ old: String(x?.old_string ?? ''), new: String(x?.new_string ?? ''), all: x?.replace_all === true })) } : {}) })
           }
         }
         if (turn && AGENT_TOOLS.test(b.name)) pending.set(b.id, { turn, kind: 'agent' })

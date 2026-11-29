@@ -115,16 +115,15 @@ test('the file hint says what failed here: a fix commit or PR gives its reason, 
   assert.ok(!h.includes('Add a guard option'), 'a commit that fixed nothing is no line')
 })
 
-test('a failed test dead end keeps its whole command, and the edit and turn the failed run followed', () => {
+test('a failed test dead end keeps its whole command, and the edit and turn of the failed run', () => {
   const cmd = 'node --import ./test/isolate.mjs --test test/a-very-long-test-file-name.test.ts test/another.test.ts'
   const d = structural([
-    { id: 't1', prompt: 'try a cache', changes: [{ file: '/p/src/a.ts', oldHash: 'h0', newHash: 'h1', at: '1', added: ['const cache = new Map()'] }], tests: [{ at: '2', failed: true, cmd }] },
-    { id: 't2', prompt: 'tweak it', changes: [{ file: '/p/src/a.ts', oldHash: 'h1', newHash: 'h2', at: '3', added: ['const cache = new WeakMap()'] }, { file: '/p/src/b.ts', oldHash: 'h3', newHash: 'h4', at: '4' }] },
-  ]).get('t2')!
+    { id: 't1', changes: [{ file: '/p/src/a.ts', oldHash: 'h0', newHash: 'h1', at: '1', added: ['const cache = new Map()'] }], tests: [{ at: '2', failed: true, cmd }] },
+    { id: 't2', changes: [{ file: '/p/src/a.ts', oldHash: 'h1', newHash: 'h2', at: '3', added: ['const cache = new WeakMap()'] }, { file: '/p/src/b.ts', oldHash: 'h3', newHash: 'h4', at: '4' }] },
+  ]).get('t1')!
   assert.equal(d.cmd, cmd, 'the stop hook runs the whole command')
-  assert.ok(d.text.includes(cmd.slice(0, 60)) && !d.text.includes(cmd), d.text)
-  assert.deepEqual(d.lines, ['const cache = new Map()'], 'the lines of the edit the run failed after')
-  assert.match(d.text, /for "try a cache"/)
+  assert.ok(d.text.includes(cmd.slice(0, 57)) && !d.text.includes(cmd), d.text)
+  assert.deepEqual(d.lines, { '/p/src/a.ts': ['const cache = new Map()'] }, 'the lines of the edit the run failed after')
 })
 
 test('the file hint names no fix that never landed: a PR not merged, a commit off main or gone from git', () => {
@@ -132,4 +131,18 @@ test('the file hint names no fix that never landed: a PR not merged, a commit of
   const pr = (state: string) => `- [pr] pr:p#52\n   date: 2026-10-20   project: p   source: PR #52 https://example.test/pull/52, ${state}\n   link: PR #52 "fix(guard): hold env reads" touches p/src/guard.ts\n   | It was held as a read.`
   for (const entry of [commit('commit:p:aaaaaaa', ' (not on main)'), commit('commit:p:bbbbbbb', ' (on branch try, not on main)'), commit('commit:p:ccccccc', ' (no longer in git)'), pr('OPEN'), pr('CLOSED')]) assert.ok(!trimTrace(entry, 'src/guard.ts').includes('fixed here'), entry)
   assert.match(trimTrace(pr('merged 2026-10-21'), 'src/guard.ts'), /fixed here/)
+})
+
+test('a failed-test dead end is a test that never passes again in the session, on the source files edited since it last passed', () => {
+  const run = (at: string, failed: boolean) => ({ at, failed, cmd: 'node --test test/trim.test.ts' })
+  const edit = (file: string, at: string, h: string) => ({ file, oldHash: `o${h}`, newHash: `n${h}`, at, added: [`export const v${h} = trimmed(text)`] })
+  // Cut off: the session writes the test and the code, the run fails, and the chat ends there.
+  const cut = structural([{ id: 't1', changes: [edit('/p/test/trim.test.ts', '1', 'a'), edit('/p/src/trim.ts', '2', 'b')], tests: [run('3', true)] }])
+  assert.deepEqual(cut.get('t1')?.files, ['/p/src/trim.ts'], 'a card on the source file, not the test')
+  // Red, then green: the failure was fixed in the session.
+  assert.equal(structural([{ id: 't1', changes: [edit('/p/src/trim.ts', '1', 'a')], tests: [run('2', true)] }, { id: 't2', changes: [edit('/p/src/trim.ts', '3', 'b')], tests: [run('4', false)] }]).size, 0)
+  // A loop on one file that ends red: one card, at the last failing run.
+  const loop = structural([{ id: 't1', changes: [edit('/p/src/trim.ts', '1', 'a')], tests: [run('2', true)] }, { id: 't2', changes: [edit('/p/src/trim.ts', '3', 'b')], tests: [run('4', true)] }])
+  assert.deepEqual([...loop.keys()], ['t2'])
+  assert.deepEqual(loop.get('t2')?.files, ['/p/src/trim.ts'])
 })

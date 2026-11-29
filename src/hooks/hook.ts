@@ -407,13 +407,16 @@ function stopProbe(env: HookEnv, input: Record<string, any>): string {
   if (!seen.size) return ''
   writeFileSync(done, '', { mode: 0o600 })
   const fixes = [...seen.values()].slice(0, 3)
-  const tests = [...new Set(fixes.flatMap((f) => f.tests))]
+  // A test written in the failed session may never have been committed: name only tests whose files this checkout has.
+  const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd()
+  const onDisk = (t: string) => t.split(/\s+/).filter((w) => !w.startsWith('-') && (w.includes('/') || /\.\w+$/.test(w))).every((w) => existsSync(resolve(cwd, w)))
+  const tests = [...new Set(fixes.flatMap((f) => f.tests))].filter(onDisk)
   // A fix commit's tests are files it touched; a failed edit's test is the command that failed.
   const isFile = (t: string) => !/\s/.test(t) && /\.\w+$/.test(t)
   const q = (ts: string[]) => ts.map((t) => `\`${t}\``).join(', ')
   const run = [q(tests.filter((t) => !isFile(t))), tests.some(isFile) ? `${q(tests.filter(isFile))} with the project's test command` : ''].filter(Boolean).join(', and ')
   const what = fixes.map((f) => (f.id?.startsWith('turn:') ? `a failed edit in turn ${f.sha} ("${f.title}") added an approach that failed` : `fix ${f.sha} ("${f.title}") removed an approach that failed`)).join(' and ')
-  const reason = `Thenwise: before you finish, run ${run}. You edited ${[...new Set(fixes.map((f) => f.file))].join(', ')}, where ${what}; these tests show it did not come back. If they pass, you are done.`
+  const reason = `Thenwise: before you finish, run ${run || 'the tests that cover the files below (the test that failed before is not in this checkout)'}. You edited ${[...new Set(fixes.map((f) => f.file))].join(', ')}, where ${what}; these tests show it did not come back. If they pass, you are done.`
   log(env, `stop probe: ${fixes.map((f) => f.sha).join(', ')}`, 'info', 'stop_probe')
 
   return cursorHost ? JSON.stringify({ followup_message: reason }) : JSON.stringify({ decision: 'block', reason })

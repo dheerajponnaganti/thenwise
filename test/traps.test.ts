@@ -347,3 +347,26 @@ test('a held edit names a failed edit in a turn as what added the line, and the 
     w.destroy()
   }
 })
+
+test('the stop reminder names only tests this checkout has', async () => {
+  const { World } = await import('./world.ts')
+  const { runHook } = await import('../src/hooks/hook.ts')
+  const { probesFile } = await import('../src/hooks/entry.ts')
+  const w = new World()
+  try {
+    const dir = join(w.home, 'proj')
+    mkdirSync(join(dir, 'test'), { recursive: true })
+    writeFileSync(join(dir, 'test/here.test.mjs'), '')
+    const env = { dir: w.memDir, cli: join(process.cwd(), 'src/cli.ts') }
+    mkdirSync(join(w.memDir, 'hook-state'), { recursive: true })
+    const card = (sid: string, cmd: string) => writeFileSync(probesFile(w.memDir, sid), `${JSON.stringify({ file: 'src/a.ts', fixes: [{ id: 'turn:t1', sha: 't1', title: 'try a', tests: [cmd] }] })}\n`)
+    card('gone', 'node --test test/gone.test.mjs')
+    const gone = JSON.parse(runHook('stop', { session_id: 'gone', cwd: dir, hook_event_name: 'Stop' }, env)).reason as string
+    assert.ok(!gone.includes('gone.test.mjs'), gone)
+    assert.match(gone, /the tests that cover the files below/)
+    card('here', 'node --test test/here.test.mjs')
+    assert.match(JSON.parse(runHook('stop', { session_id: 'here', cwd: dir, hook_event_name: 'Stop' }, env)).reason, /run `node --test test\/here\.test\.mjs`/)
+  } finally {
+    w.destroy()
+  }
+})

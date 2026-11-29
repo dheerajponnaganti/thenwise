@@ -43,6 +43,9 @@ test('a file history follows the repo into a second clone and a worktree, and an
     chat(w, 'c-first', '2026-10-10T10:00:00Z', first, join(first, 'src/x.ts'), 'node --test test/x.test.ts', '-home-first')
     chat(w, 'c-wt', '2026-10-11T10:00:00Z', wt, join(wt, 'src/x.ts'), 'node --test test/w.test.ts', '-home-wt')
     chat(w, 'c-third', '2026-10-12T10:00:00Z', third, join(third, 'src/x.ts'), 'node --test test/z.test.ts', '-home-third')
+    // An agent's worktree inside the repo's .claude/worktrees, gone since: its edits are this file's history too.
+    const nested = join(first, '.claude', 'worktrees', 'agent-x')
+    chat(w, 'c-nested', '2026-10-13T10:00:00Z', nested, join(nested, 'src/x.ts'), 'node --test test/n.test.ts', '-home-nested')
     w.cfg.roots.push(first, wt, third)
     w.archive()
     w.ingest('x.db', { db: join(w.memDir, 'graph.db') })
@@ -56,6 +59,8 @@ test('a file history follows the repo into a second clone and a worktree, and an
       assert.match(out, /tests: `test\/x\.test\.ts` failed 1 time right after an edit to this file/, `${at}: the first clone's failure`)
       assert.match(out, /tests: `test\/w\.test\.ts` failed 1 time/, `${at}: the worktree's failure`)
       assert.match(out, /turn:c-first/)
+      assert.match(out, /turn:c-nested/, `${at}: the gone worktree's chat`)
+      assert.equal(out.split('\n')[0]!.split('; ').filter((p) => p.includes(' -> ')).length, 1, `${at}: one entry for the file, across its checkouts:\n${out.split('\n')[0]}`)
       assert.ok(!out.includes('test/z.test.ts') && !out.includes('c-third') && !out.includes(`${third.replace(/\\/g, '/')}/`), `${at}: the unrelated repo stays out:\n${out}`)
     }
     // An absolute path in the second clone, which no chat touched, asks for the same file.

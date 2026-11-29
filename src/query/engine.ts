@@ -1,7 +1,7 @@
 // Deterministic retrieval over the graph (Phase C). No model anywhere: BM25 over passages, fused by reciprocal rank
 // fusion with a title lane, a graph lane and an exact lane. Every result carries the lanes that found it.
 
-import { existsSync, renameSync } from 'node:fs'
+import { existsSync, realpathSync, renameSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -117,6 +117,27 @@ export function swapPending(path: string): void {
   try {
     renameSync(`${path}.next`, path)
   } catch {} // still held open: the next opener tries again
+}
+
+const realCache = new Map<string, string>()
+/** A path through its nearest existing folder's real path, so a symlinked or since-deleted path compares with real ones. */
+function realish(path: string): string {
+  const hit = realCache.get(path)
+  if (hit !== undefined) return hit
+  let dir = path
+  let rest = ''
+  for (let i = 0; i < 64 && dir && dir !== '/'; i++) {
+    try {
+      const r = normPath(realpathSync(dir)) + rest
+      realCache.set(path, r)
+      return r
+    } catch {
+      rest = `/${dir.split('/').pop()}${rest}`
+      dir = dir.slice(0, dir.lastIndexOf('/'))
+    }
+  }
+  realCache.set(path, path)
+  return path
 }
 
 export class Graph {
@@ -439,14 +460,21 @@ export class Graph {
       // another repo never comes in by sharing that path. A file in no known checkout stays, after this project's.
       const groups = new Map<string, { ids: string[]; own: boolean }>()
       for (const { id } of rows) {
-        const top = this.topOf(id.slice(5))
+        // A chat may record a path through a symlink (/var for /private/var) while checkouts are stored by real path.
+        const path = this.topOf(id.slice(5)) ? id.slice(5) : realish(id.slice(5))
+        const top = this.topOf(path)
         if (top && !this.ours(top)) continue
-        const key = top ? id.slice(5 + top.length + 1) : id
+        // A worktree folder inside the repo (Claude Code puts agents' worktrees in .claude/worktrees/<name>) holds the same
+        // file, even after the folder is gone: it joins the file at its plain path.
+        const inTop = top ? path.slice(top.length + 1) : id
+        const key = top && /^(?:\.claude\/)?\.?worktrees\/[^/]+\//.test(inTop) ? inTop.replace(/^(?:\.claude\/)?\.?worktrees\/[^/]+\//, '') : inTop
         const g = groups.get(key) ?? groups.set(key, { ids: [], own: !!top }).get(key)!
         if (id.startsWith(`file:${this.scope}/`)) g.ids.unshift(id)
         else g.ids.push(id)
       }
-      for (const g of [...groups.values()].sort((a, b) => +b.own - +a.own).slice(0, 5)) add(g.ids[0]!, `path ${p}`, g.ids.slice(1))
+      const plain = rel.replace(/^\//, '')
+      // The project's own file first, the one at the asked path before deeper ones that end the same way.
+      for (const [, g] of [...groups].sort(([ka, a], [kb, b]) => +b.own - +a.own || +(kb === plain) - +(ka === plain)).slice(0, 5)) add(g.ids[0]!, `path ${p}`, g.ids.slice(1))
     }
     const lq = q.toLowerCase()
     for (const n of this.ofKind('note')) {

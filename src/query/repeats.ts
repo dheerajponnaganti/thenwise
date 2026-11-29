@@ -112,5 +112,16 @@ export function trapsOf(g: Graph, file: string): TrapCard[] {
     out.push({ id: r.id, sha: r.id.split(':').pop()!.slice(0, 7), at: r.at.slice(0, 10), title: r.title, why: /^(.+?[.!?])(?=\s|$)/.exec(body)?.[1] ?? body.slice(0, 200), lines, tests: trap!.tests })
   }
 
+  // A failed edit in a session: the lines it brought in, and the test that failed after it.
+  const base = at.slice(at.indexOf(':') + 1).split('/').pop()!.replace(/[\\%_]/g, '\\$&')
+  const turns = g.db.prepare(`SELECT id, title, at, extra FROM nodes WHERE kind = 'turn' AND extra LIKE ? ESCAPE '\\' ORDER BY at DESC`).all(`%"trap"%${base}%`) as { id: string; title: string; at: string; extra: string }[]
+  for (const r of turns) {
+    const x = JSON.parse(r.extra) as { trap?: { files: Record<string, string[]>; tests: string[] }; deadEnd?: string }
+    for (const [f, lines] of Object.entries(x.trap?.files ?? {})) {
+      if (g.anchorOf(f) !== at) continue
+      out.push({ id: r.id, sha: r.id.replace(/^turn:/, '').slice(0, 8), at: r.at.slice(0, 10), title: r.title, why: x.deadEnd ?? '', lines, tests: x.trap!.tests })
+    }
+  }
+
   return out
 }

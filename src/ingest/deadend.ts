@@ -43,6 +43,8 @@ export interface Structural {
   text: string
   kind: DeadEndKind
   file?: string
+  lines?: string[] // what the failed edit brought in: the approach, for a trap card
+  cmd?: string // the test command that failed after it
 }
 
 const alias = (p: string) => p.split('/').slice(-2).join('/')
@@ -53,14 +55,15 @@ const short = (id: string) => id.slice(0, 8)
  * text hashes to an earlier old text), and a failed test run followed by work on another file. Keyed by the later
  * turn. Sessions do not cross: an undo next week is a new decision, not this attempt failing.
  */
-export function structural(turns: { id: string; prompt?: string; changes?: { file: string; oldHash: string; newHash: string; at: string }[]; tests?: { at: string; failed: boolean; cmd?: string }[] }[]): Map<string, Structural> {
+export function structural(turns: { id: string; prompt?: string; changes?: { file: string; oldHash: string; newHash: string; at: string; added?: string[] }[]; tests?: { at: string; failed: boolean; cmd?: string }[] }[]): Map<string, Structural> {
   const out = new Map<string, Structural>()
   // What was being tried: the prompt of the turn that made the edit, so the line names the approach, not only the file.
   const asked = new Map(turns.map((t) => [t.id, (t.prompt ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)]))
   const forWhat = (turn: string | undefined) => (turn && asked.get(turn) ? ` for "${asked.get(turn)}"` : '')
   let editTurn: string | undefined // the turn that made the edit before a failed run
   let failedCmd = ''
-  const seen = new Map<string, { hash: string; turn: string }[]>() // file -> earlier old texts
+  const seen = new Map<string, { hash: string; turn: string; added?: string[] }[]>() // file -> earlier old texts
+  let editAdded: string[] | undefined // what the edit before a failed run brought in
   let lastEdited: string | undefined
   let failedAfter: string | undefined // the file edited before a failed run
   for (const t of turns) {
@@ -74,12 +77,13 @@ export function structural(turns: { id: string; prompt?: string; changes?: { fil
       const c = e.c!
       const before = seen.get(c.file) ?? []
       const back = c.newHash ? before.find((b) => b.hash === c.newHash && b.turn !== t.id) : undefined
-      if (back && !out.has(t.id)) out.set(t.id, { text: `undone edit to ${alias(c.file)}${forWhat(back.turn)} (made in turn ${short(back.turn)}, put back in turn ${short(t.id)})`, kind: 'undone', file: c.file })
-      if (c.oldHash) seen.set(c.file, [...before, { hash: c.oldHash, turn: t.id }])
-      if (failedAfter && c.file !== failedAfter && !out.has(t.id)) out.set(t.id, { text: `tests failed${failedCmd ? ` (${failedCmd})` : ''} after editing ${alias(failedAfter)}${forWhat(editTurn)}; moved on to ${alias(c.file)}`, kind: 'failed-test', file: failedAfter })
+      if (back && !out.has(t.id)) out.set(t.id, { text: `undone edit to ${alias(c.file)}${forWhat(back.turn)} (made in turn ${short(back.turn)}, put back in turn ${short(t.id)})`, kind: 'undone', file: c.file, ...(back.added?.length ? { lines: back.added } : {}) })
+      if (c.oldHash) seen.set(c.file, [...before, { hash: c.oldHash, turn: t.id, added: c.added }])
+      if (failedAfter && c.file !== failedAfter && !out.has(t.id)) out.set(t.id, { text: `tests failed${failedCmd ? ` (${failedCmd})` : ''} after editing ${alias(failedAfter)}${forWhat(editTurn)}; moved on to ${alias(c.file)}`, kind: 'failed-test', file: failedAfter, ...(editAdded?.length ? { lines: editAdded } : {}), ...(failedCmd ? { cmd: failedCmd } : {}) })
       if (failedAfter && c.file !== failedAfter) failedAfter = undefined
       lastEdited = c.file
       editTurn = t.id
+      editAdded = c.added
     }
   }
 

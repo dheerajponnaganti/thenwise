@@ -86,3 +86,41 @@ test('an edit that puts back a line a fix removed is held once, with the fix and
   assert.equal(held.permission, 'deny')
   assert.match(held.agent_message, /was held as a read/)
 })
+
+test('a failed edit in a session leaves a trap card: the lines it brought in and the test that failed after it', async () => {
+  const { World, git: wgit } = await import('./world.ts')
+  const { trapsOf } = await import('../src/query/repeats.ts')
+  const w = new World()
+  try {
+    const dir = join(w.home, 'proj')
+    mkdirSync(join(dir, 'src'), { recursive: true })
+    wgit(dir, 'init', '-q', '-b', 'main')
+    writeFileSync(join(dir, 'src/guard.ts'), 'export const held = (cmd: string) => false\n')
+    wgit(dir, 'add', '.')
+    wgit(dir, 'commit', '-q', '-m', 'Add guard')
+    const base = { cwd: dir, sessionId: 's-trap', entrypoint: 'cli' }
+    const at = (m: number) => `2026-10-20T10:0${m}:00Z`
+    const rows = [
+      { type: 'user', uuid: 'u0', timestamp: at(0), ...base, message: { role: 'user', content: 'make the guard hold .env reads' } },
+      { type: 'assistant', uuid: 'a0', timestamp: at(1), ...base, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: join(dir, 'src/guard.ts'), old_string: 'export const held = (cmd: string) => false', new_string: 'export const held = (cmd: string) => cmd.includes(".env") && isReadCommand(cmd)' } }, { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } },
+      { type: 'user', uuid: 'r0', timestamp: at(2), ...base, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'e1', content: 'ok' }, { type: 'tool_result', tool_use_id: 't1', content: '1 failing: cat > .env is a write', is_error: true }] } },
+      { type: 'assistant', uuid: 'a1', timestamp: at(3), ...base, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'e2', name: 'Write', input: { file_path: join(dir, 'src/notes.ts'), content: 'export const note = "tried a read check"' } }] } },
+      { type: 'user', uuid: 'r1', timestamp: at(4), ...base, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'e2', content: 'ok' }] } },
+    ]
+    const path = w.chatPath('s-trap', '-home-proj')
+    mkdirSync(join(path, '..'), { recursive: true })
+    writeFileSync(path, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`)
+    w.cfg.roots.push(dir)
+    w.archive()
+    w.ingest('x.db', { db: join(w.memDir, 'graph.db') })
+    const g = new Graph(join(w.memDir, 'graph.db'))
+    g.scopeTo(dir)
+    const cards = trapsOf(g, join(dir, 'src/guard.ts'))
+    assert.equal(cards.length, 1, JSON.stringify(cards))
+    assert.deepEqual(cards[0]!.lines, ['export const held = (cmd: string) => cmd.includes(".env") && isReadCommand(cmd)'])
+    assert.deepEqual(cards[0]!.tests, ['npm test'])
+    assert.match(cards[0]!.why, /tests failed \(npm test\) after editing .*guard\.ts/)
+  } finally {
+    w.destroy()
+  }
+})

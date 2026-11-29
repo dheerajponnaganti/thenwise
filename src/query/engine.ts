@@ -245,7 +245,9 @@ export class Graph {
   /** A path as `<repo>:<path from the checkout top>`, the same in every clone and worktree of a repo; the path itself
    * when it is in no known checkout. */
   anchorOf(path: string): string {
-    const p = normPath(path)
+    const raw = normPath(path)
+    // Through a symlink (/var for /private/var) or a deleted folder, by its nearest real folder.
+    const p = this.topOf(raw) ? raw : realish(raw)
     const top = this.topOf(p)
     if (!top) return p
     const ids = [...(this.ids[top] ?? [])].sort()

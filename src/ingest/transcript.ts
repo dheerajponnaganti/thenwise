@@ -1,5 +1,6 @@
 // Parse one (already masked) Claude Code transcript into sessions, turns, compaction summaries and tool facts.
 
+import { normLine } from './traps.ts'
 import { createHash } from 'node:crypto'
 import { commandParts, isTestRun } from '../core/testrun.ts'
 import { posix } from 'node:path'
@@ -7,6 +8,14 @@ import { crc32, gunzipSync, inflateRawSync } from 'node:zlib'
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 
 import { normPath } from '../core/vault-index.ts'
+
+/** The lines an edit brings in that were not there before, long enough to name an approach: what a trap card keeps when the
+ * edit turns out to be a dead end. At most six. */
+export function addedLines(before: unknown, after: unknown): string[] {
+  if (typeof after !== 'string') return []
+  const old = new Set(typeof before === 'string' ? before.split('\n').map(normLine) : [])
+  return [...new Set(after.split('\n').map(normLine))].filter((l) => l.length >= 12 && /[A-Za-z]{3}/.test(l) && !/^(\/\/|#|\*|\/\*)/.test(l) && !old.has(l)).slice(0, 6)
+}
 
 export interface Turn {
   id: string
@@ -22,7 +31,7 @@ export interface Turn {
   commitShas: Set<string> // short shas printed by `git commit`
   prUrls: Set<string> // urls printed by `gh pr create`
   /** Each file change as hashes of the text before and after (no text kept), in order: an undo shows as a hash coming back. */
-  changes: { file: string; oldHash: string; newHash: string; at: string }[]
+  changes: { file: string; oldHash: string; newHash: string; at: string; added?: string[] }[]
   /** Each test run, its command (cut to 200 characters) and whether it failed. */
   tests: { at: string; failed: boolean; cmd?: string }[]
   /** The tool stopped this turn: a usage or rate limit, or an API error. Its text is not part of the reply. */
@@ -375,9 +384,9 @@ export function parseSession(text: string | Iterable<string>, id: string, home: 
           if (turn) (b.name === 'Read' ? turn.reads : edit ? turn.edits : turn.reads).add(p)
           const at = d.timestamp ?? turn?.at ?? ''
           const made: Turn['changes'] = []
-          if (turn && b.name === 'Edit') made.push({ file: p, oldHash: h(inp.old_string), newHash: h(inp.new_string), at })
-          if (turn && b.name === 'MultiEdit' && Array.isArray(inp.edits)) for (const e of inp.edits) made.push({ file: p, oldHash: h(e?.old_string), newHash: h(e?.new_string), at })
-          if (turn && b.name === 'Write') made.push({ file: p, oldHash: '', newHash: h(inp.content), at })
+          if (turn && b.name === 'Edit') made.push({ file: p, oldHash: h(inp.old_string), newHash: h(inp.new_string), at, added: addedLines(inp.old_string, inp.new_string) })
+          if (turn && b.name === 'MultiEdit' && Array.isArray(inp.edits)) for (const e of inp.edits) made.push({ file: p, oldHash: h(e?.old_string), newHash: h(e?.new_string), at, added: addedLines(e?.old_string, e?.new_string) })
+          if (turn && b.name === 'Write') made.push({ file: p, oldHash: '', newHash: h(inp.content), at, added: addedLines('', inp.content) })
           if (turn) turn.changes.push(...made)
           if (turn && edit && typeof b.id === 'string') {
             const calls = editCalls.get(turn) ?? editCalls.set(turn, new Map()).get(turn)!

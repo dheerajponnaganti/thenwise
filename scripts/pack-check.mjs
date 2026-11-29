@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../..')
-const MAX_BYTES = 300_000 // packed size; 0.1.23 packs to about 187 kB
+const MAX_BYTES = 330_000 // packed size; 0.1.23 packs to about 187 kB, the trap cards of 0.5.0 take it past 300 kB
 const json = (f) => JSON.parse(readFileSync(join(ROOT, f), 'utf8'))
 const problems = []
 

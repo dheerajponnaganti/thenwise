@@ -41,3 +41,15 @@ test('the repeat meter counts a known failure, the later sessions that edited it
   assert.match(text, /`npm test`: 1 of 2 later sessions/)
   assert.deepEqual([repeatStats(g, Date.parse('2026-10-06T00:00:00Z')).exposures, repeatStats(g, Date.parse('2026-10-06T00:00:00Z')).repeats], [1, 0], '--since counts only later sessions')
 })
+
+test('thenwise repeats prints the held edits, overrides, stop reminders and task warnings the hooks logged', async () => {
+  const { logger } = await import('../src/core/log.ts')
+  const dir = tempDir()
+  const hook = logger('hook', dir)
+  process.env.THENWISE_LOG = 'info'
+  for (const [ev, msg] of [['trap_held', 'trap held: abc1234 in src/a.ts'], ['trap_held', 'trap held: abc1234 in src/a.ts'], ['trap_override', 'trap override: abc1234 in src/a.ts'], ['stop_probe', 'stop probe: abc1234'], ['task_trap', 'task trap: turn:t1']] as const) hook.info(ev, { msg })
+  process.env.THENWISE_LOG = 'off'
+  const text = repeatsReport(new Graph(store()), 0, dir)
+  assert.match(text, /alarms: 2 held edits \(1 overridden\), 1 stop reminder, 1 task warning/)
+  assert.match(text, /abc1234 in src\/a\.ts \(2\)/)
+})

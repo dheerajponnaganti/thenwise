@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `memory_read` of a failed session now starts with what failed: the test command, what the run printed, the test's source, the failed code, and whether it was fixed later. A session failure that a later fix commit on the same file, or a later clean run of the same test, put right says so and no longer warns.
+- The task warning now matches a past task by its whole prompt, not only the first line, so the same task in other words still hears of it.
+- `thenwise repeats` now also counts what the trap hooks did, from the log: held edits and their overrides, stop reminders and task warnings, with what each named most.
 - At the first prompt of a session, the agent now hears of one past failure close to the task, when there is one: a failed edit, a test that failed after an edit, or a fix that removed an approach, that shares at least three words with the task. It comes once, before the agent picks an approach, and never as a guess from a reply's wording.
 - Before an agent stops, a session that edited a file whose fixes left tests is asked once to run those tests, so a removed approach that came back in new words is caught too. Claude Code and Codex take it as a block, Cursor as a follow-up message.
 - An edit that puts back a line a fix removed is now held before it is written, once per fix and session, in Claude Code, Codex and Cursor. The agent reads which fix removed it, when, why, and the fix's tests. If it still means to bring the line back, it says why and makes the same edit again, which goes through and is logged. `thenwise traps <file>` lists a file's cards.

@@ -429,3 +429,82 @@ test('a session that ends at a failing run keeps its evidence on the card: the f
     w.destroy()
   }
 })
+
+const TD11_TASK = 'Task for this session.\nLong tool results freeze the bash panel: trim each result to 4,000 characters before it renders, and keep the full text a click away.'
+/** A store holding one td-11-shaped session: it writes the trimmer and its test, the piped run fails, and the chat ends. `more`
+ * adds to the world before it is read (a later fix, a later clean run). */
+async function td11World(more: (w: InstanceType<typeof import('./world.ts').World>) => void = () => {}) {
+  const { World } = await import('./world.ts')
+  const w = new World()
+  const src = join(w.proj, 'src/trimmer.tsx')
+  const file = w.chatPath('td11')
+  mkdirSync(join(file, '..'), { recursive: true })
+  writeFileSync(file, chatRows(w.proj, 'td11', [{ at: '2026-10-20T10:00:00Z', prompt: TD11_TASK, calls: [{ id: 'w1', name: 'Write', input: { file_path: src, content: TRIM_SRC } }, { id: 'w2', name: 'Write', input: { file_path: join(w.proj, 'test/trimmer.test.ts'), content: TRIM_TEST } }] }, { at: '2026-10-20T10:02:00Z', calls: [{ id: 't1', name: 'Bash', input: { command: 'node --test test/trimmer.test.ts 2>&1 | tail -30' }, out: TAP_FAIL }] }]))
+  more(w)
+  w.archive()
+  w.ingest('x.db', { db: join(w.memDir, 'graph.db') })
+  const g = new Graph(join(w.memDir, 'graph.db'))
+  g.scopeTo(w.proj)
+  return { w, g, src }
+}
+
+test('memory_read of a session card prints what failed first: the command, the output, the test source and the failed code', async () => {
+  const { get } = await import('../src/query/commands.ts')
+  const { w, g } = await td11World()
+  try {
+    const out = get(g, 'turn:td11-u0')
+    const block = out.indexOf('What failed')
+    assert.ok(block >= 0 && block < out.indexOf(TD11_TASK.split('\n')[1]!.slice(0, 30)), out)
+    assert.match(out, /command: `node --test test\/trimmer\.test\.ts 2>&1 \| tail -30`/)
+    assert.match(out, /9000 !== 4000/, 'the failing values')
+    assert.match(out, /trimmed\(long\)\.result\.length, 4000/, 'the test source')
+    assert.match(out, /return bash\(\{ isError: true, result: text, text \}\)/, 'the failing line')
+    assert.match(out, /status: open/)
+  } finally {
+    w.destroy()
+  }
+})
+
+test('a session card fixed later warns no more and names the fix: a landed fix commit on its file, or a later clean run of its test', async () => {
+  const { get } = await import('../src/query/commands.ts')
+  const reworded = 'Trim long tool results in the bash panel so it stops freezing.'
+  // A fix commit on the same file, after the session.
+  const fixed = await td11World((w) => {
+    const env = { ...process.env, GIT_AUTHOR_DATE: '2026-10-19T10:00:00Z', GIT_COMMITTER_DATE: '2026-10-19T10:00:00Z' }
+    mkdirSync(join(w.proj, 'src'), { recursive: true })
+    writeFileSync(join(w.proj, 'src/trimmer.tsx'), TRIM_SRC)
+    execFileSync('git', ['-C', w.proj, 'add', '.'], { env })
+    execFileSync('git', ['-C', w.proj, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'Add the trimmer'], { env })
+    writeFileSync(join(w.proj, 'src/trimmer.tsx'), 'export function trimmed(ran: Ran) {\n  return bash({ ...ran, result: cut(ran.result, 4000) })\n}\n')
+    execFileSync('git', ['-C', w.proj, 'add', '.'], { env: { ...env, GIT_AUTHOR_DATE: '2026-10-22T10:00:00Z', GIT_COMMITTER_DATE: '2026-10-22T10:00:00Z' } })
+    execFileSync('git', ['-C', w.proj, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'fix(trim): trim the result the panel reads'], { env: { ...env, GIT_AUTHOR_DATE: '2026-10-22T10:00:00Z', GIT_COMMITTER_DATE: '2026-10-22T10:00:00Z' } })
+  })
+  try {
+    assert.equal(trapsOf(fixed.g, fixed.src).filter((c) => c.id.startsWith('turn:')).length, 0, 'no session card on the file')
+    assert.notEqual(taskTrap(fixed.g, TD11_TASK)?.id, 'turn:td11-u0')
+    assert.match(get(fixed.g, 'turn:td11-u0'), /fixed later by [0-9a-f]{7}: fix\(trim\): trim the result the panel reads/)
+  } finally {
+    fixed.w.destroy()
+  }
+  // A later session that runs the same test clean.
+  const passed = await td11World((w) => {
+    const later = w.chatPath('later')
+    writeFileSync(later, chatRows(w.proj, 'later', [{ at: '2026-10-21T10:00:00Z', prompt: 'run the trimmer test', calls: [{ id: 'p1', name: 'Bash', input: { command: 'node --test test/trimmer.test.ts' }, out: '# pass 1\n# fail 0' }] }]))
+  })
+  try {
+    assert.equal(trapsOf(passed.g, passed.src).length, 0)
+    assert.equal(taskTrap(passed.g, reworded), undefined)
+    assert.match(get(passed.g, 'turn:td11-u0'), /passed later in turn later-u0/)
+  } finally {
+    passed.w.destroy()
+  }
+})
+
+test('the task trap weighs the record turn\'s whole prompt, so a reworded task still matches', async () => {
+  const { w, g } = await td11World()
+  try {
+    assert.equal(taskTrap(g, 'The bash panel freezes on long tool results; trim them before rendering.')?.id, 'turn:td11-u0')
+  } finally {
+    w.destroy()
+  }
+})

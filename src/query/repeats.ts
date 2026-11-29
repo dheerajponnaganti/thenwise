@@ -6,6 +6,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 
+import { readLog } from '../core/log.ts'
 import { tokenize } from '../core/tokenize.ts'
 import { normLine } from '../ingest/traps.ts'
 import { normPath } from '../core/vault-index.ts'
@@ -48,11 +49,28 @@ export function repeatStats(g: Graph, since = 0) {
   return { cards: all.length, exposures, repeats, rate: exposures ? repeats / exposures : 0, worst: all.filter((c) => c.repeats.size).sort((a, b) => b.repeats.size - a.repeats.size || (a.first < b.first ? -1 : 1)) }
 }
 
-/** The meter as text for `thenwise repeats`. */
-export function repeatsReport(g: Graph, since = 0): string {
+/** What the trap hooks did, from the log (`dir`, the data folder): held edits and their overrides, stop reminders and task
+ * warnings, each with what it named most. The standing count of alarms, true or false. '' when none is logged. */
+export function alarmsReport(dir: string | undefined, since = 0): string {
+  const evs = readLog(dir).filter((e) => Date.parse(e.t) >= since && ['trap_held', 'trap_override', 'stop_probe', 'task_trap'].includes(e.ev))
+  if (!evs.length) return ''
+  const n = (ev: string) => evs.filter((e) => e.ev === ev).length
+  const s = (k: number, one: string) => `${k} ${one}${k === 1 ? '' : 's'}`
+  const lines = [`alarms: ${s(n('trap_held'), 'held edit')} (${n('trap_override')} overridden), ${s(n('stop_probe'), 'stop reminder')}, ${s(n('task_trap'), 'task warning')}.`]
+  for (const [ev, what] of [['trap_held', 'Held most'], ['stop_probe', 'Stop reminders for'], ['task_trap', 'Task warnings from']] as const) {
+    const named = new Map<string, number>()
+    for (const e of evs) if (e.ev === ev) named.set(String(e.msg ?? '').replace(/^[^:]+:\s*/, ''), (named.get(String(e.msg ?? '').replace(/^[^:]+:\s*/, '')) ?? 0) + 1)
+    if (named.size) lines.push(`${what}: ${[...named].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, c]) => `${k} (${c})`).join(', ')}`)
+  }
+  return lines.join('\n')
+}
+
+/** The meter as text for `thenwise repeats`, with the hooks' alarms from the log in `dir`. */
+export function repeatsReport(g: Graph, since = 0, dir?: string): string {
   const s = repeatStats(g, since)
   const fixes = fixRegressions(g, since) // reads git in every repo: once
-  if (!s.cards && !fixes.length) return 'repeats: no known failure yet (a test that failed right after an edit to a file, or a fix that removed an approach).'
+  const alarms = alarmsReport(dir, since)
+  if (!s.cards && !fixes.length) return ['repeats: no known failure yet (a test that failed right after an edit to a file, or a fix that removed an approach).', alarms].filter(Boolean).join('\n\n')
   const rel = (c: Card) => relOf(c.anchor) || c.file
   const lines = [
     `repeats: ${s.cards} known failure${s.cards === 1 ? '' : 's'} (a test that failed right after an edit to a file).`,
@@ -65,6 +83,7 @@ export function repeatsReport(g: Graph, since = 0): string {
     lines.push('', `fixes: ${fixes.length} file${fixes.length === 1 ? '' : 's'} where a fix removed an approach. ${touched.length} were changed again later; in ${undone.length} a later commit put a removed line back.`)
     for (const f of undone.slice(0, 5)) lines.push(`- \`${f.file}\`: "${f.title.slice(0, 70)}" (${f.id.split(':').pop()!.slice(0, 7)}), put back in ${f.back.join(', ')}`)
   }
+  if (alarms) lines.push('', alarms)
 
   return lines.join('\n')
 }
@@ -129,12 +148,36 @@ export function trapsOf(g: Graph, file: string): TrapCard[] {
   for (const r of turns) {
     const x = JSON.parse(r.extra) as { trap?: { files: Record<string, string[]>; tests: string[] }; deadEnd?: string }
     for (const [f, lines] of Object.entries(x.trap?.files ?? {})) {
-      if (g.anchorOf(f) !== at || !ours(r.id, f)) continue
+      if (g.anchorOf(f) !== at || !ours(r.id, f) || laterFix(g, r.id)) continue
       out.push({ id: r.id, sha: r.id.replace(/^turn:/, '').slice(0, 8), at: r.at.slice(0, 10), title: r.title, why: x.deadEnd ?? '', lines, tests: x.trap!.tests })
     }
   }
 
   return out
+}
+
+/** What fixed a session's trap card later, as a line: a fix commit that landed on one of its files, or a clean run of the
+ * test that failed, in the same project. Undefined while the failure is open. */
+export function laterFix(g: Graph, id: string): string | undefined {
+  const n = g.nodes.get(id)
+  const trap = n?.extra?.trap as { files: Record<string, string[]> } | undefined
+  if (!n || !trap) return undefined
+  try {
+    const failed = g.db.prepare('SELECT key, max(at) AS at FROM tests WHERE node = ? AND failed = 1 GROUP BY key ORDER BY 2 DESC LIMIT 1').get(id) as { key: string; at: string } | undefined
+    const pass = failed && (g.db.prepare(`SELECT t.node, t.at FROM tests t JOIN nodes n ON n.id = t.node WHERE t.key = ? AND t.failed = 0 AND t.at > ? AND n.project = ? ORDER BY t.at LIMIT 1`).get(failed.key, failed.at, n.project) as { node: string; at: string } | undefined)
+    if (pass) return `passed later in turn ${pass.node.replace(/^turn:/, '').slice(0, 8)} (${pass.at.slice(0, 10)})`
+  } catch {} // a store from before test runs were kept
+  for (const f of Object.keys(trap.files)) {
+    const anchor = g.anchorOf(f)
+    const rel = relOf(anchor)
+    if (!rel) continue
+    const rows = g.db.prepare(`SELECT id, title, at, source, extra FROM nodes WHERE kind = 'commit' AND at > ? AND extra LIKE ? ESCAPE '\\' ORDER BY at`).all(n.at, `%"trap"%${JSON.stringify(rel).slice(1, -1).replace(/[\\%_]/g, '\\$&')}%`) as { id: string; title: string; at: string; source: string; extra: string }[]
+    for (const r of rows) {
+      const x = JSON.parse(r.extra) as { trap?: { files: Record<string, string[]> }; onMain?: boolean; unreachable?: boolean }
+      if (x.trap?.files[rel] && x.onMain !== false && !x.unreachable && g.anchorOf(`${r.source}/${rel}`) === anchor) return `fixed later by ${r.id.split(':').pop()!.slice(0, 7)}: ${r.title}`
+    }
+  }
+  return undefined
 }
 
 /** A file's cards as text for `thenwise traps <file>`. */
@@ -143,7 +186,7 @@ export function trapsReport(cards: TrapCard[], file: string): string {
 
   return [`traps: ${cards.length} for ${file}, newest first.`, ...cards.map((c) => {
     const turn = c.id.startsWith('turn:')
-    return [`- ${c.at} ${c.id}: ${turn ? `a failed edit in turn ${c.sha}` : `fix ${c.sha} "${c.title}"`}`, ...(c.why ? [`   why: ${c.why}`] : []), ...c.lines.map((l) => `   ${turn ? 'added' : 'removed'}: ${l}`), ...(c.tests.length ? [`   tests: ${c.tests.join(', ')}`] : [])].join('\n')
+    return [`- ${c.at} ${c.id}: ${turn ? `a failed edit in turn ${c.sha}` : `fix ${c.sha} "${c.title}"`}`, ...(c.why ? [`   why: ${c.why}`] : []), ...c.lines.slice(0, 6).map((l) => `   ${turn ? 'added' : 'removed'}: ${l}`), ...(c.tests.length ? [`   tests: ${c.tests.join(', ')}`] : [])].join('\n')
   })].join('\n')
 }
 
@@ -155,7 +198,7 @@ const TASK_COVER = 0.3
 const TASK_WORDS = 40
 /** At the start of a task: the one record of this project's past failures that shares the most words with the task, when it
  * shares at least three. A failed edit, a test that failed after an edit, or a fix that removed an approach; never a guess. */
-export function taskTrap(g: Graph, prompt: string): { id: string; at: string; text: string } | undefined {
+export function taskTrap(g: Graph, prompt: string): { id: string; at: string; text: string; session: string } | undefined {
   let words = [...new Set(tokenize(prompt).filter((t) => t.length >= 4))]
   if (words.length < 3) return undefined
   if (words.length > TASK_WORDS) {
@@ -171,19 +214,23 @@ export function taskTrap(g: Graph, prompt: string): { id: string; at: string; te
   const weight = Object.fromEntries([...want].map((t) => [t, g.wordIdf(t)]))
   const total = Object.values(weight).reduce((a, w) => a + w, 0)
   const rows = g.db.prepare(`SELECT id, kind, title, text, at, source, extra FROM nodes WHERE (kind = 'turn' AND extra LIKE '%"deadEndKind"%') OR (kind = 'commit' AND extra LIKE '%"trap"%')`).all() as { id: string; kind: string; title: string; text: string; at: string; source: string; extra: string }[]
-  let best: { id: string; at: string; text: string; score: number } | undefined
+  const found: { id: string; at: string; text: string; session: string; score: number }[] = []
   for (const r of rows) {
-    const x = JSON.parse(r.extra) as { deadEnd?: string; deadEndKind?: string; trap?: { files: Record<string, string[]> } }
+    const x = JSON.parse(r.extra) as { deadEnd?: string; deadEndKind?: string; trap?: { files: Record<string, string[]> }; promptLen?: number }
     if (r.kind === 'turn' && !STRUCTURAL.has(x.deadEndKind ?? '')) continue
     const n = g.nodes.get(r.id)
     if (!n || !g.inScope(n)) continue
     const files = Object.keys(x.trap?.files ?? {})
     const text = r.kind === 'commit' ? `${r.title}. ${r.text.split('\n').filter((l) => l.trim()).slice(0, 4).join(' ')}` : `${x.deadEnd ?? ''}`
-    const have = new Set(tokenize(`${r.title} ${text} ${files.join(' ')}`))
+    // A turn's whole prompt, not only its first line: the same task in other words still shares its rare words.
+    const asked = r.kind === 'turn' ? r.text.slice(0, x.promptLen ?? 2000) : ''
+    const have = new Set(tokenize(`${r.title} ${asked} ${text} ${files.join(' ')}`))
     const shared = [...want].filter((t) => have.has(t))
     const score = total ? shared.reduce((a, t) => a + weight[t]!, 0) / total : 0
-    if (shared.length >= 3 && score >= TASK_COVER && (!best || score > best.score || (score === best.score && r.at > best.at))) best = { id: r.id, at: r.at.slice(0, 10), text: text.replace(/\s+/g, ' ').slice(0, 300), score }
+    if (shared.length >= 3 && score >= TASK_COVER) found.push({ id: r.id, at: r.at.slice(0, 10), text: text.replace(/\s+/g, ' ').slice(0, 400), session: r.source, score })
   }
+  // The best match whose failure is still open: a session card fixed later warns no more.
+  const best = found.sort((a, b) => b.score - a.score || (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).find((f) => !f.id.startsWith('turn:') || !laterFix(g, f.id))
 
-  return best && { id: best.id, at: best.at, text: best.text }
+  return best && { id: best.id, at: best.at, text: best.text, session: best.session }
 }

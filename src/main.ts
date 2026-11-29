@@ -385,7 +385,7 @@ if (cmd && QUERY.includes(cmd)) {
   } else if (cmd === 'repeats') {
     const since = flag('since') ? sinceOf(flag('since')!) : 0
     if (Number.isNaN(since)) (console.error(`--since needs 24h, 7d or a date such as 2026-11-01, found ${flag('since')}`), process.exit(2))
-    console.log((await import('./query/repeats.ts')).repeatsReport(g, since))
+    console.log((await import('./query/repeats.ts')).repeatsReport(g, since, cfg.memDir))
   } else if (cmd === 'task-trap') console.log(JSON.stringify((await import('./query/repeats.ts')).taskTrap(g, q) ?? null))
   else if (cmd === 'traps') {
     const r = await import('./query/repeats.ts')

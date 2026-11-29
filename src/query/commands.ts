@@ -9,6 +9,7 @@ import { isTestFile } from '../ingest/facts.ts'
 import { checkoutTop } from '../ingest/repos.ts'
 import { ago } from '../core/time.ts'
 import { normPath } from '../core/vault-index.ts'
+import { laterFix } from './repeats.ts'
 
 const WHY = [/\bbecause\b/i, /\bso that\b/i, /\bsince\b/i, /\bthe reason\b/i, /\bwhy:/i, /\bdecision:/i, /\bso we\b/i, /\bto avoid\b/i, /\botherwise\b/i]
 const TRIED = [/\btried\b/i, /didn'?t work/i, /\bfailed\b/i, /\bbroke\b/i, /\breverted?\b/i, /\bdead[- ]end\b/i, /\binstead\b/i, /\babandoned\b/i, /\bdropped\b/i, /\brolled back\b/i, /\bturned out\b/i, /\bwrong\b/i]
@@ -801,7 +802,25 @@ export function get(g: Graph, id: string): string {
   const text = p && nid !== id && full.length >= 3000 ? g.passages(nid).find((x) => x.n === Number(p[2]))?.text : full
   // A link that only says a chat ran a command in a folder tells the reader nothing, and a busy chat has hundreds.
   const edges = (g.adj.get(nid) ?? []).filter((e) => e.kind !== 'part_of' && e.kind !== 'ran_in').slice(0, 15).map((e) => `  ${e.out ? sentence(g, nid, e.to, e.kind, e.extra) : sentence(g, e.to, nid, e.kind, e.extra)}`)
-  return [`[${n.kind}] ${id}\ndate: ${local(n.at)}   project: ${g.projectName(n)}   source: ${sourceOf(n)}\ntitle: ${n.title}`, text ?? `not recorded: ${id} has no such passage`, edges.length ? `links (first ${edges.length}):\n${edges.join('\n')}` : ''].filter(Boolean).join('\n\n')
+  return [`[${n.kind}] ${id}\ndate: ${local(n.at)}   project: ${g.projectName(n)}   source: ${sourceOf(n)}\ntitle: ${n.title}`, whatFailed(g, n), text ?? `not recorded: ${id} has no such passage`, edges.length ? `links (first ${edges.length}):\n${edges.join('\n')}` : ''].filter(Boolean).join('\n\n')
+}
+
+/** A session trap card's evidence, for get. It goes before the turn's text, since a tool's answer may be cut at 12,000
+ * characters. '' for any other node. */
+function whatFailed(g: Graph, n: Node): string {
+  const t = n.kind === 'turn' ? (n.extra?.trap as { cmd?: string; output?: string; test?: string; code?: Record<string, string> } | undefined) : undefined
+  if (!t || (!t.output && !t.code && !t.test)) return ''
+  const rel = (f: string) => g.anchorOf(f).split('\0')[1] || f
+  const fence = (x: string) => `~~~\n${x}\n~~~`
+
+  return [
+    'What failed (the test this session left failing):',
+    ...(t.cmd ? [`command: \`${t.cmd}\``] : []),
+    ...(t.output ? [`output:\n${fence(t.output)}`] : []),
+    ...(t.test ? [`test source:\n${fence(t.test)}`] : []),
+    ...Object.entries(t.code ?? {}).map(([f, c]) => `failed code in ${rel(f)}:\n${fence(c)}`),
+    `status: ${laterFix(g, n.id) ?? 'open'}`,
+  ].join('\n')
 }
 
 const words = (q: string) => q.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []

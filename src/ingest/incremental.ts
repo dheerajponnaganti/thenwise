@@ -10,6 +10,7 @@
 //  - File nodes exist while an edge points at them. Links the texts state (`mentions`, `made`, `opened`) are redone for
 //    the nodes that changed and for the nodes whose references now point at something else (a new commit, PR or file).
 
+import { addTraps, TRAP_LOG } from './traps.ts'
 import { DatabaseSync } from 'node:sqlite'
 import type { StatementSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
@@ -512,7 +513,9 @@ function applyCommits(S: Store, cfg: Config, repos: string[], warnings: string[]
       warnings.push(`git log failed in ${repo}`)
       continue
     }
-    for (const c of parseLog(raw, repo, undefined, main.get(repo) ?? undefined)) {
+    const recs = parseLog(raw, repo, undefined, main.get(repo) ?? undefined)
+    addTraps(recs, (shas) => gitOut(repo, TRAP_LOG, `${shas.join('\n')}\n`))
+    for (const c of recs) {
       const sha = c.node.extra.sha as string
       S.putNode(c.node)
       for (const e of commitEdges(c)) S.putEdge(e)

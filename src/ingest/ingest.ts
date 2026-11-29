@@ -24,6 +24,7 @@ import { globMatch, isOff } from './config.ts'
 import type { Config } from './config.ts'
 import { updateGraph } from './incremental.ts'
 import { withLock } from './lock.ts'
+import { addTraps, TRAP_LOG } from './traps.ts'
 import { LOG_FORMAT, Graph, editDirs, workDirs, aliasesOf, classify, commitEdges, curatedPart, docsPart, extractRefs, fileNode, memoryPart, notesPart, parseLog, prPart, resolveClaims, resolveRefs, sessionPart, chatSuffix, sortKeys, teamChats, teamChatsPart, teamClaims, teamPart } from './parts.ts'
 import type { Claim, GEdge, Look, PrInput, SessionPart, Status } from './parts.ts'
 import { plansPart } from './plans.ts'
@@ -398,7 +399,9 @@ function fullBuild(cfg: Config, opts: IngestOptions, dbPath: string): IngestResu
       continue
     }
     const main = mainShas(repo)
-    for (const c of parseLog(raw, repo, opts.until, main ?? undefined)) {
+    const recs = parseLog(raw, repo, opts.until, main ?? undefined)
+    addTraps(recs, (shas) => gitOut(repo, TRAP_LOG, `${shas.join('\n')}\n`))
+    for (const c of recs) {
       const sha = c.node.extra.sha as string
       if (commits.has(sha)) continue
       commits.set(sha, { id: c.node.id, repo, title: c.node.title, ms: Date.parse(c.node.at) })

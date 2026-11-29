@@ -3,6 +3,10 @@
 // the failure when the same test fails right after it edits the file again. Counted over the whole store, before Thenwise
 // could warn, this is the baseline every later trap mechanism is measured against.
 
+import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+
+import { normLine } from '../ingest/traps.ts'
 import type { Graph } from './engine.ts'
 
 interface Card { anchor: string; key: string; file: string; first: string; session: string; exposures: Set<string>; repeats: Set<string> }
@@ -40,13 +44,53 @@ export function repeatStats(g: Graph, since = 0) {
 /** The meter as text for `thenwise repeats`. */
 export function repeatsReport(g: Graph, since = 0): string {
   const s = repeatStats(g, since)
-  if (!s.cards) return 'repeats: no known failure yet (a test that failed right after an edit to a file).'
+  if (!s.cards && !fixRegressions(g, since).length) return 'repeats: no known failure yet (a test that failed right after an edit to a file, or a fix that removed an approach).'
   const rel = (c: Card) => c.anchor.includes(':') ? c.anchor.slice(c.anchor.indexOf(':') + 1) : c.file
   const lines = [
     `repeats: ${s.cards} known failure${s.cards === 1 ? '' : 's'} (a test that failed right after an edit to a file).`,
     `${s.exposures} later session${s.exposures === 1 ? '' : 's'} edited one of those files; ${s.repeats} failed the same test again after editing it: a repeat rate of ${Math.round(s.rate * 100)}%.`,
   ]
   if (s.worst.length) lines.push('', 'Repeated most:', ...s.worst.slice(0, 5).map((c) => `- \`${rel(c)}\` with \`${c.key}\`: ${c.repeats.size} of ${c.exposures.size} later sessions`))
+  const fixes = fixRegressions(g, since)
+  if (fixes.length) {
+    const touched = fixes.filter((f) => f.later > 0)
+    const undone = fixes.filter((f) => f.back.length)
+    lines.push('', `fixes: ${fixes.length} file${fixes.length === 1 ? '' : 's'} where a fix removed an approach. ${touched.length} were changed again later; in ${undone.length} a later commit put a removed line back.`)
+    for (const f of undone.slice(0, 5)) lines.push(`- \`${f.file}\`: "${f.title.slice(0, 70)}" (${f.id.split(':').pop()!.slice(0, 7)}), put back in ${f.back.join(', ')}`)
+  }
 
   return lines.join('\n')
+}
+
+/** Fixes undone later: for each trap card (what a fix removed), the later commits to that file, and those that put a removed
+ * line back. Reads git in each repo that is still on disk; a repo that is gone is skipped. */
+export function fixRegressions(g: Graph, since = 0) {
+  const rows = g.db.prepare(`SELECT id, title, at, source, extra FROM nodes WHERE kind = 'commit' AND extra LIKE '%"trap"%' ORDER BY at`).all() as { id: string; title: string; at: string; source: string; extra: string }[]
+  const out: { id: string; title: string; file: string; later: number; back: string[] }[] = []
+  for (const r of rows) {
+    if (Date.parse(r.at) < since || !existsSync(r.source)) continue
+    const sha = r.id.split(':').pop()!
+    const trap = JSON.parse(r.extra).trap as { files: Record<string, string[]> }
+    for (const [file, lines] of Object.entries(trap.files)) {
+      if (g.scope !== undefined && !g.ours(g.topOf(`${r.source}/${file}`) || r.source)) continue
+      let log = ''
+      try {
+        // Only a fix in this checkout's history: otherwise sha..HEAD holds older commits that never saw the fix.
+        execFileSync('git', ['-C', r.source, 'merge-base', '--is-ancestor', sha, 'HEAD'], { stdio: 'ignore', windowsHide: true })
+        log = execFileSync('git', ['-C', r.source, 'log', '-p', '--unified=0', '--no-color', '--no-ext-diff', '--format=%x1e%H', `${sha}..HEAD`, '--', file], { encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+      } catch {
+        continue // the commit is not on this checkout's history
+      }
+      const want = new Set(lines.map(normLine))
+      const commits = log.split('\x1e').slice(1)
+      const back = commits.filter((c) => {
+        const ls = c.split('\n')
+        const gone = new Set(ls.filter((l) => l.startsWith('-') && !l.startsWith('---')).map((l) => normLine(l.slice(1))))
+        return ls.some((l) => l.startsWith('+') && !l.startsWith('+++') && want.has(normLine(l.slice(1))) && !gone.has(normLine(l.slice(1))))
+      }).map((c) => c.slice(0, 7))
+      out.push({ id: r.id, title: r.title, file, later: commits.length, back })
+    }
+  }
+
+  return out
 }

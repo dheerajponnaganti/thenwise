@@ -31,6 +31,7 @@ import { codexHooksTrusted } from '../ingest/codex.ts'
 import { antigravitySources } from '../ingest/antigravity.ts'
 import { codexSources } from '../ingest/codex.ts'
 import { cursorSources, recordCursorRun } from '../ingest/cursor.ts'
+import { FIX_SUBJECT, FIXES_ISSUE } from '../ingest/traps.ts'
 import { copilotSources } from '../ingest/copilot.ts'
 
 export const TRACE_TOKENS = 600
@@ -68,8 +69,6 @@ const mate = (e: string[]) => /^t(?:turn|sum|ses):([^/\s]+)\//.exec(idOf(e))?.[1
 /** One line per text: the same commit on two branches (or a cherry-pick) says the same thing twice. */
 const uniq = (xs: string[]) => xs.filter((x, i) => xs.findIndex((y) => y.replace(/^- (?:[^:\s]+: )?\S+ \S*: /, '') === x.replace(/^- (?:[^:\s]+: )?\S+ \S*: /, '')) === i)
 // A commit or PR that fixed something in this file says what failed here, in the words of whoever fixed it.
-const FIX_SUBJECT = /^fix(?:\([^)]*\))?!?:\s*|^fix(?:es|ed)?\b/i
-const FIXES_ISSUE = /\bfix(?:es|ed)? #\d+/i
 const oneLine = (e: string[], text: string) => `- ${mate(e) ? `${mate(e)}: ` : ''}${idOf(e)} ${dateOf(e)}: ${text.replace(/\s+/g, ' ').slice(0, 160)}`
 
 /** The file hint, from the file's trace (newest first): dead ends from what happened (3 lines), up to 3 fixes made in the

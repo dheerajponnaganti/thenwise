@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- `thenwise repeats` measures how often a known failure happens again: a test that failed right after an edit to a file, then failed again after a later session edited that file. It counts the whole history, with `--since` and `--project` to narrow it.
+- Every fix commit now keeps a trap card: the lines it removed from each file and the tests it touched. A fix is a commit whose subject starts with "fix", that says "Fixes #n", or whose subject or opening says what was wrong ("was held as a read", "could not run"); features, chores and releases never count.
+- `thenwise repeats` measures how often a known failure happens again: a test that failed right after an edit to a file, then failed again after a later session edited that file. It also counts fixes undone later: a later commit that puts a line a fix removed back into the same file. It counts the whole history, with `--since` and `--project` to narrow it.
 - File hints now carry only dead ends from what happened: a failed test, an edit that was undone, a revert, a closed PR, or one you marked. A dead end guessed from a reply's wording ("that didn't work") was often wrong, and the agent reads a file hint before it acts. Search and `thenwise tried` still find those guesses when you ask.
 - A file hint now says what failed in that file: up to three fixes made there, each a fix commit or PR in its own words. The same fix seen as a commit, its squash and its PR shows once.
 - A dead end from what happened now names what was being tried: the prompt behind the failed edit and the test command that failed. Existing stores rebuild once to add it.

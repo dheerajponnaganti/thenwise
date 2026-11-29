@@ -72,8 +72,10 @@ test('an edit that puts back a line a fix removed is held once, with the fix and
   const first = JSON.parse(runHook('plan', edit('s1', back), env))
   assert.equal(first.hookSpecificOutput.permissionDecision, 'deny')
   assert.match(first.hookSpecificOutput.permissionDecisionReason, new RegExp(`fix ${fix.slice(0, 7)} .*was held as a read.*test/guard\\.test\\.ts.*say why in one line`))
+  assert.match(first.hookSpecificOutput.permissionDecisionReason, new RegExp(`\`git show ${fix.slice(0, 7)}\` shows what replaced it`))
   assert.ok(!runHook('plan', edit('s1', back), env).includes('deny'), 'the same edit again goes through')
   assert.ok(!runHook('plan', edit('s2', 'export const held = (cmd: string) => reads(cmd).includes(".env")'), env).includes('deny'), 'an edit that keeps the fix is not held')
+  assert.equal(runHook('stop', { session_id: 's2', cwd: dir, hook_event_name: 'Stop' }, env), '', 'an edit no fix held asks for no test run')
   // Before it stops, the session that edited the file is asked once to run the fix's tests.
   const stop = JSON.parse(runHook('stop', { session_id: 's1', cwd: dir, hook_event_name: 'Stop' }, env))
   assert.equal(stop.decision, 'block')
@@ -335,13 +337,12 @@ test('a Codex patch checks at most the three files it hints, and a Move to line 
   assert.deepEqual(patchAdded('*** Begin Patch\n*** Update File: a.ts\n*** Move to: b.ts\n@@\n+export const moved = 1\n*** End Patch').get('a.ts'), ['export const moved = 1'])
 })
 
-test('a held edit names a failed edit in a turn as what added the line, and the test that failed after it', async () => {
+test('a session card with one line holds no edit, and its open failure still asks for its test before the agent stops', async () => {
   const { runHook } = await import('../src/hooks/hook.ts')
   const { w, dir } = await failedEditWorld()
   try {
     const env = { dir: w.memDir, cli: join(process.cwd(), 'src/cli.ts') }
-    const out = JSON.parse(runHook('plan', { session_id: 'm1', cwd: dir, tool_name: 'Edit', tool_input: { file_path: join(dir, 'src/guard.ts'), old_string: 'x', new_string: BACK } }, env))
-    assert.match(out.hookSpecificOutput.permissionDecisionReason, /a failed edit in turn u0 .* added to src\/guard\.ts.*The test that failed after it: npm test/)
+    assert.ok(!runHook('plan', { session_id: 'm1', cwd: dir, tool_name: 'Edit', tool_input: { file_path: join(dir, 'src/guard.ts'), old_string: 'x', new_string: BACK } }, env).includes('deny'))
     assert.match(JSON.parse(runHook('stop', { session_id: 'm1', cwd: dir, hook_event_name: 'Stop' }, env)).reason, /run `npm test`\. .*a failed edit in turn u0/)
   } finally {
     w.destroy()
@@ -363,7 +364,7 @@ test('the stop reminder names only tests this checkout has', async () => {
     card('gone', 'node --test test/gone.test.mjs')
     const gone = JSON.parse(runHook('stop', { session_id: 'gone', cwd: dir, hook_event_name: 'Stop' }, env)).reason as string
     assert.ok(!gone.includes('gone.test.mjs'), gone)
-    assert.match(gone, /the tests that cover the files below/)
+    assert.match(gone, /recreate the test that failed before from memory_read turn:t1/)
     card('here', 'node --test test/here.test.mjs')
     assert.match(JSON.parse(runHook('stop', { session_id: 'here', cwd: dir, hook_event_name: 'Stop' }, env)).reason, /run `node --test test\/here\.test\.mjs`/)
   } finally {
@@ -433,13 +434,13 @@ test('a session that ends at a failing run keeps its evidence on the card: the f
 const TD11_TASK = 'Task for this session.\nLong tool results freeze the bash panel: trim each result to 4,000 characters before it renders, and keep the full text a click away.'
 /** A store holding one td-11-shaped session: it writes the trimmer and its test, the piped run fails, and the chat ends. `more`
  * adds to the world before it is read (a later fix, a later clean run). */
-async function td11World(more: (w: InstanceType<typeof import('./world.ts').World>) => void = () => {}) {
+async function td11World(more: (w: InstanceType<typeof import('./world.ts').World>) => void = () => {}, code = TRIM_SRC) {
   const { World } = await import('./world.ts')
   const w = new World()
   const src = join(w.proj, 'src/trimmer.tsx')
   const file = w.chatPath('td11')
   mkdirSync(join(file, '..'), { recursive: true })
-  writeFileSync(file, chatRows(w.proj, 'td11', [{ at: '2026-10-20T10:00:00Z', prompt: TD11_TASK, calls: [{ id: 'w1', name: 'Write', input: { file_path: src, content: TRIM_SRC } }, { id: 'w2', name: 'Write', input: { file_path: join(w.proj, 'test/trimmer.test.ts'), content: TRIM_TEST } }] }, { at: '2026-10-20T10:02:00Z', calls: [{ id: 't1', name: 'Bash', input: { command: 'node --test test/trimmer.test.ts 2>&1 | tail -30' }, out: TAP_FAIL }] }]))
+  writeFileSync(file, chatRows(w.proj, 'td11', [{ at: '2026-10-20T10:00:00Z', prompt: TD11_TASK, calls: [{ id: 'w1', name: 'Write', input: { file_path: src, content: code } }, { id: 'w2', name: 'Write', input: { file_path: join(w.proj, 'test/trimmer.test.ts'), content: TRIM_TEST } }] }, { at: '2026-10-20T10:02:00Z', calls: [{ id: 't1', name: 'Bash', input: { command: 'node --test test/trimmer.test.ts 2>&1 | tail -30' }, out: TAP_FAIL }] }]))
   more(w)
   w.archive()
   w.ingest('x.db', { db: join(w.memDir, 'graph.db') })
@@ -504,6 +505,84 @@ test('the task trap weighs the record turn\'s whole prompt, so a reworded task s
   const { w, g } = await td11World()
   try {
     assert.equal(taskTrap(g, 'The bash panel freezes on long tool results; trim them before rendering.')?.id, 'turn:td11-u0')
+  } finally {
+    w.destroy()
+  }
+})
+
+const STEPS = Array.from({ length: 10 }, (_, i) => `export const step${i} = compute(${i}, input.rows)`)
+
+test('a session card holds an edit only when it brings back 60% of the failed code, 8 lines at least', async () => {
+  const { runHook } = await import('../src/hooks/hook.ts')
+  const { w, src } = await td11World(() => {}, `${STEPS.join('\n')}\n`)
+  try {
+    const env = { dir: w.memDir, cli: join(process.cwd(), 'src/cli.ts') }
+    const edit = (sid: string, lines: string[]) => runHook('plan', { session_id: sid, cwd: w.proj, tool_name: 'Edit', tool_input: { file_path: src, old_string: 'x', new_string: lines.join('\n') } }, env)
+    assert.ok(!edit('h1', STEPS.slice(0, 5)).includes('deny'), 'half the lines: the shape any build of the task has')
+    const held = JSON.parse(edit('h2', STEPS.slice(0, 8)))
+    assert.equal(held.hookSpecificOutput.permissionDecision, 'deny')
+    assert.match(held.hookSpecificOutput.permissionDecisionReason, /memory_read turn:td11-u0 shows the code it wrote and the test that failed/)
+  } finally {
+    w.destroy()
+  }
+  const small = await td11World(() => {}, `${STEPS.slice(0, 6).join('\n')}\n`)
+  try {
+    const env = { dir: small.w.memDir, cli: join(process.cwd(), 'src/cli.ts') }
+    assert.ok(!runHook('plan', { session_id: 'h3', cwd: small.w.proj, tool_name: 'Edit', tool_input: { file_path: small.src, old_string: 'x', new_string: STEPS.slice(0, 6).join('\n') } }, env).includes('deny'), 'six lines all back: under the minimum of eight')
+  } finally {
+    small.w.destroy()
+  }
+})
+
+test('the stop reminder skips a test that ran clean after the last edit', async () => {
+  const { runHook } = await import('../src/hooks/hook.ts')
+  const { w, src } = await td11World()
+  try {
+    const env = { dir: w.memDir, cli: join(process.cwd(), 'src/cli.ts') }
+    mkdirSync(join(w.proj, 'test'), { recursive: true })
+    writeFileSync(join(w.proj, 'test/trimmer.test.ts'), TRIM_TEST)
+    runHook('plan', { session_id: 'c1', cwd: w.proj, tool_name: 'Edit', tool_input: { file_path: src, old_string: 'x', new_string: 'const y = 2' } }, env)
+    runHook('post', { session_id: 'c1', cwd: w.proj, hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'node --test test/trimmer.test.ts' }, tool_response: { stdout: '# pass 1\n# fail 0', stderr: '' } }, env)
+    assert.equal(runHook('stop', { session_id: 'c1', cwd: w.proj, hook_event_name: 'Stop' }, env), '')
+    // A run that printed a failure is no clean run.
+    runHook('plan', { session_id: 'c2', cwd: w.proj, tool_name: 'Edit', tool_input: { file_path: src, old_string: 'x', new_string: 'const y = 3' } }, env)
+    runHook('post', { session_id: 'c2', cwd: w.proj, hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'node --test test/trimmer.test.ts | tail' }, tool_response: { stdout: '# pass 0\n# fail 1', stderr: '' } }, env)
+    assert.match(JSON.parse(runHook('stop', { session_id: 'c2', cwd: w.proj, hook_event_name: 'Stop' }, env)).reason, /test\/trimmer\.test\.ts/)
+  } finally {
+    w.destroy()
+  }
+})
+
+test('the task warning gives the cause, says to recreate the failed test first, and that the old approach may be right where its cause is gone', async () => {
+  const { runHook } = await import('../src/hooks/hook.ts')
+  const { w } = await td11World()
+  try {
+    const env = { dir: w.memDir, cli: join(process.cwd(), 'src/cli.ts') }
+    const out = runHook('prompt', { session_id: 'n1', cwd: w.proj, prompt: 'Long tool results freeze the bash panel: trim each result before it renders.' }, env)
+    assert.match(out, /turn:td11-u0: test failed: not ok 1 - a long result is trimmed/, 'the cause first')
+    assert.match(out, /memory_read turn:td11-u0 shows the code it wrote and the test that failed\. Recreate that test first, then build everything the task asks\./)
+    assert.match(out, /If the cause is gone here, the old approach may be right\./)
+    assert.match(out, /Avoid the approach that failed, not the task/)
+  } finally {
+    w.destroy()
+  }
+})
+
+test('a file hint keeps a dead end line up to 400 characters', async () => {
+  const { trimTrace } = await import('../src/hooks/hook.ts')
+  const cause = `test failed: ${'x'.repeat(300)} (npm test) after editing src/a.ts`
+  const h = trimTrace(`- [turn] turn:t1\n   date: 2026-10-20   project: p\n   dead end (automatic, failed-test): ${cause}`, 'src/a.ts')
+  assert.ok(h.includes(cause), h)
+})
+
+test('the prompt hook drops pointer lines that name the same turn or session as the task warning', async () => {
+  const { runHook } = await import('../src/hooks/hook.ts')
+  const { w } = await td11World()
+  try {
+    const env = { dir: w.memDir, cli: join(process.cwd(), 'src/cli.ts') }
+    const out = runHook('prompt', { session_id: 'q1', cwd: w.proj, prompt: 'What did we try before when long tool results froze the bash panel and we had to trim each result?' }, env)
+    assert.match(out, /<memory-trap/)
+    assert.ok(!/\] (?:turn:td11-u0|ses:td11) /.test(out), out)
   } finally {
     w.destroy()
   }

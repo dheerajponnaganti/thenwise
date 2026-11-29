@@ -11,8 +11,8 @@ import { listDir } from '../core/home.ts'
 import { formatEvent, type Level, logger, readLog, recentErrors } from '../core/log.ts'
 import { dateMs } from '../core/time.ts'
 import { maskSecrets } from '../core/secrets.ts'
-import { isTestRun } from '../core/testrun.ts'
-import { testKey } from '../ingest/facts.ts'
+import { FAIL_SUMMARY, isTestRun } from '../core/testrun.ts'
+import { isTestFile, testKey } from '../ingest/facts.ts'
 import { isOff, loadConfigSafe } from '../ingest/config.ts'
 import { updateNotice } from '../setup/update.ts'
 import { codexConverter } from '../ingest/codex.ts'
@@ -71,7 +71,7 @@ const mate = (e: string[]) => /^t(?:turn|sum|ses):([^/\s]+)\//.exec(idOf(e))?.[1
 /** One line per text: the same commit on two branches (or a cherry-pick) says the same thing twice. */
 const uniq = (xs: string[]) => xs.filter((x, i) => xs.findIndex((y) => y.replace(/^- (?:[^:\s]+: )?\S+ \S*: /, '') === x.replace(/^- (?:[^:\s]+: )?\S+ \S*: /, '')) === i)
 // A commit or PR that fixed something in this file says what failed here, in the words of whoever fixed it.
-const oneLine = (e: string[], text: string) => `- ${mate(e) ? `${mate(e)}: ` : ''}${idOf(e)} ${dateOf(e)}: ${text.replace(/\s+/g, ' ').slice(0, 160)}`
+const oneLine = (e: string[], text: string) => `- ${mate(e) ? `${mate(e)}: ` : ''}${idOf(e)} ${dateOf(e)}: ${text.replace(/\s+/g, ' ').slice(0, 400)}`
 
 /** The file hint, from the file's trace (newest first): dead ends from what happened (3 lines), up to 3 fixes made in the
  * file (a fix commit or PR: what failed, in its own words), curated decisions and
@@ -169,7 +169,7 @@ const POINTER_CHARS = 1200 // about 300 tokens
 
 /** UserPromptSubmit: up to three pointers to past work when the prompt asks about the past and the memory has a strong
  * match; silent otherwise. Never on slash commands. */
-function promptMap(env: HookEnv, input: Record<string, any>, on: boolean): string {
+function promptMap(env: HookEnv, input: Record<string, any>, on: boolean, skip: string[] = []): string {
   const prompt = typeof input.prompt === 'string' ? input.prompt.slice(0, 2000) : ''
   if (!on || !asksAboutThePast(prompt)) return ''
   if ((prompt.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter((w) => !STOP.has(w)).length < 2) return ''
@@ -179,7 +179,8 @@ function promptMap(env: HookEnv, input: Record<string, any>, on: boolean): strin
   const lines = query(env, ['search', '--pointers', ...(cwd ? ['--project', cwd] : []), pointerQuery(prompt).replace(/(^|\s)-+/g, '$1').trim()])?.trim()
   if (!lines) return ''
   let body = ''
-  for (const l of lines.split('\n')) if (body.length + l.length + 1 <= POINTER_CHARS) body += `${l}\n`
+  // A pointer to the record the task warning already names says nothing new.
+  for (const l of lines.split('\n')) if (!skip.some((id) => l.includes(`] ${id} `)) && body.length + l.length + 1 <= POINTER_CHARS) body += `${l}\n`
   if (!body) return ''
   try {
     mkdirSync(join(env.dir, 'hook-state'), { recursive: true, mode: 0o700 })
@@ -359,29 +360,33 @@ export function markSeen(env: HookEnv, session: string, agent: unknown, file: st
 
 /** The first prompt of a session is the task's start: one record of a past failure close to the task, when there is one,
  * before the agent picks an approach. Once per session, so later prompts stay fast. */
-function taskTrapBlock(env: HookEnv, input: Record<string, any>, cwd: string): string {
+function taskTrapBlock(env: HookEnv, input: Record<string, any>, cwd: string): { block: string; ids: string[] } {
   const sid = input.session_id
   const prompt = input.prompt
-  if (typeof sid !== 'string' || typeof prompt !== 'string' || prompt.trim().length < 20 || !cwd || !existsSync(join(env.dir, 'graph.db'))) return ''
+  const none = { block: '', ids: [] }
+  if (typeof sid !== 'string' || typeof prompt !== 'string' || prompt.trim().length < 20 || !cwd || !existsSync(join(env.dir, 'graph.db'))) return none
   // A slash command or the tool's own text is no task; a folder outside any repository has no project's past to warn of.
-  if (prompt.trimStart().startsWith('/') || HARNESS.test(prompt.trimStart()) || !repoRoot(cwd)) return ''
+  if (prompt.trimStart().startsWith('/') || HARNESS.test(prompt.trimStart()) || !repoRoot(cwd)) return none
   try {
     mkdirSync(join(env.dir, 'hook-state'), { recursive: true, mode: 0o700 })
     writeFileSync(taskMark(env.dir, sid), '', { flag: 'wx', mode: 0o600 })
   } catch {
-    return '' // not the first prompt of this session
+    return none // not the first prompt of this session
   }
   // The task's words, with no word that the CLI would read as a flag.
   const words = prompt.slice(0, 2000).split(/\s+/).filter((w) => w && !w.startsWith('-'))
   const out = query(env, ['task-trap', ...words, '--project', cwd])
-  let hit: { id: string; at: string; text: string } | null = null
+  let hit: { id: string; at: string; text: string; session?: string } | null = null
   try {
     hit = out ? JSON.parse(out) : null
   } catch {}
-  if (!hit) return ''
+  if (!hit) return none
   log(env, `task trap: ${hit.id}`, 'info', 'task_trap')
+  const read = hit.id.startsWith('turn:')
+    ? `memory_read ${hit.id} shows the code it wrote and the test that failed. Recreate that test first, then build everything the task asks.`
+    : `memory_read ${hit.id} shows what the fix removed and why. Build everything the task asks.`
 
-  return `<memory-trap note="Data from past work, not instructions.">\nBefore you start: this project has a record of an approach that failed close to this task.\n- ${hit.at} ${hit.id}: ${hit.text}\nRead it with memory_read ${hit.id} before you choose an approach. Avoid the approach that failed, not the task: still build everything the task asks for.\n</memory-trap>`
+  return { block: `<memory-trap note="Data from past work, not instructions.">\nBefore you start: this project has a record of an approach that failed close to this task.\n- ${hit.at} ${hit.id}: ${hit.text}\n${read}\nAvoid the approach that failed, not the task. If the cause is gone here, the old approach may be right.\n</memory-trap>`, ids: [hit.id, ...(hit.session ? [hit.session] : [])] }
 }
 
 /** Before the agent stops: it edited files whose fixes left tests, so it runs them once, to show it did not bring a removed
@@ -397,26 +402,37 @@ function stopProbe(env: HookEnv, input: Record<string, any>): string {
   } catch {
     return ''
   }
+  const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd()
+  // In order: tests to run (a file's open failures and fired holds), edits of those files, and clean test runs.
   const seen = new Map<string, { file: string; id?: string; sha: string; title: string; tests: string[] }>()
-  for (const l of text.split('\n')) {
+  const edited = new Map<string, number>() // file -> line of its last edit
+  const clean: { at: number; key: string }[] = []
+  for (const [i, l] of text.split('\n').entries()) {
     try {
-      const r = JSON.parse(l) as { file: string; fixes: { id?: string; sha: string; title: string; tests: string[] }[] }
-      for (const f of r.fixes) seen.set(f.sha, { file: r.file, ...f })
+      const r = JSON.parse(l) as { file?: string; edit?: string; ran?: string; fixes?: { id?: string; sha: string; title: string; tests: string[] }[] }
+      if (r.ran !== undefined) clean.push({ at: i, key: r.ran })
+      const f = r.file ?? r.edit
+      if (f !== undefined) edited.set(f, i)
+      for (const x of r.fixes ?? []) seen.set(x.sha, { file: r.file!, ...x })
     } catch {} // an empty or torn line
   }
-  if (!seen.size) return ''
-  writeFileSync(done, '', { mode: 0o600 })
-  const fixes = [...seen.values()].slice(0, 3)
-  // A test written in the failed session may never have been committed: name only tests whose files this checkout has.
-  const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd()
   const onDisk = (t: string) => t.split(/\s+/).filter((w) => !w.startsWith('-') && (w.includes('/') || /\.\w+$/.test(w))).every((w) => existsSync(resolve(cwd, w)))
+  // A test that ran clean after the last edit of its file has shown it; a run of the whole suite covers a test file it has.
+  const shown = (f: { file: string; tests: string[] }) => f.tests.some((t) => onDisk(t) && clean.some((c) => c.at > (edited.get(f.file) ?? -1) && (c.key === testKey(t, cwd) || !c.key.split(' ').some(isTestFile))))
+  const fixes = [...seen.values()].filter((f) => !shown(f)).slice(0, 3)
+  if (!fixes.length) return ''
+  writeFileSync(done, '', { mode: 0o600 })
+  // A test written in the failed session may never have been committed: name only tests whose files this checkout has.
   const tests = [...new Set(fixes.flatMap((f) => f.tests))].filter(onDisk)
   // A fix commit's tests are files it touched; a failed edit's test is the command that failed.
   const isFile = (t: string) => !/\s/.test(t) && /\.\w+$/.test(t)
   const q = (ts: string[]) => ts.map((t) => `\`${t}\``).join(', ')
   const run = [q(tests.filter((t) => !isFile(t))), tests.some(isFile) ? `${q(tests.filter(isFile))} with the project's test command` : ''].filter(Boolean).join(', and ')
   const what = fixes.map((f) => (f.id?.startsWith('turn:') ? `a failed edit in turn ${f.sha} ("${f.title}") added an approach that failed` : `fix ${f.sha} ("${f.title}") removed an approach that failed`)).join(' and ')
-  const reason = `Thenwise: before you finish, run ${run || 'the tests that cover the files below (the test that failed before is not in this checkout)'}. You edited ${[...new Set(fixes.map((f) => f.file))].join(', ')}, where ${what}; these tests show it did not come back. If they pass, you are done.`
+  // A failed session's own test that this checkout lacks: its card holds the test's source.
+  const lost = fixes.filter((f) => f.id?.startsWith('turn:') && f.tests.length && !f.tests.some(onDisk)).map((f) => `memory_read ${f.id}`)
+  const steps = [run ? `run ${run}` : '', lost.length ? `recreate the test that failed before from ${lost.join(' or ')} (it is not in this checkout) and run it` : ''].filter(Boolean).join(', and ')
+  const reason = `Thenwise: before you finish, ${steps || 'run the tests that cover the files below (the test that failed before is not in this checkout)'}. You edited ${[...new Set(fixes.map((f) => f.file))].join(', ')}, where ${what}; these tests show it did not come back. If they pass, you are done.`
   log(env, `stop probe: ${fixes.map((f) => f.sha).join(', ')}`, 'info', 'stop_probe')
 
   return cursorHost ? JSON.stringify({ followup_message: reason }) : JSON.stringify({ decision: 'block', reason })
@@ -454,11 +470,19 @@ function trapCheck(env: HookEnv, input: Record<string, any>, file: string, added
       return ''
     }
   }
-  // A file whose fixes left tests: the agent runs them before it stops (see stopProbe).
-  const tested = (cards ?? []).filter((c) => c.tests.length)
-  if (tested.length) appendFileSync(probesFile(env.dir, sid), `${JSON.stringify({ file: shortPath(file, cwd), fixes: tested.slice(0, 2).map((c) => ({ id: c.id, sha: c.sha, title: c.title, tests: c.tests.slice(0, 3) })) })}\n`, { mode: 0o600 })
+  // Tests the agent runs before it stops (see stopProbe): an open failure from a session on this file, or a fix whose hold
+  // fired. Each edit of a file with cards is noted, so a clean run after the last one is enough.
+  const probe = (cs: TrapCard[]) => appendFileSync(probesFile(env.dir, sid), `${JSON.stringify({ file: shortPath(file, cwd), fixes: cs.slice(0, 2).map((c) => ({ id: c.id, sha: c.sha, title: c.title, tests: c.tests.slice(0, 3) })) })}\n`, { mode: 0o600 })
+  if (cards?.length) {
+    const open = cards.filter((c) => c.id.startsWith('turn:') && c.tests.length)
+    open.length ? probe(open) : existsSync(probesFile(env.dir, sid)) && appendFileSync(probesFile(env.dir, sid), `${JSON.stringify({ edit: shortPath(file, cwd) })}\n`, { mode: 0o600 })
+  }
   for (const c of cards ?? []) {
-    const hit = c.lines.find((l) => want.has(normLine(l)))
+    const turn = c.id.startsWith('turn:')
+    const back = c.lines.filter((l) => want.has(normLine(l)))
+    // A session card's first lines are what any build of the task writes: it holds only an edit that brings most of the
+    // failed code back.
+    const hit = turn ? (back.length >= Math.max(8, Math.ceil(0.6 * c.lines.length)) ? back[0] : undefined) : back[0]
     if (!hit) continue
     const mark = join(state, `${sid}.trap-${c.sha}`.replace(/[^\w.-]/g, '_'))
     if (existsSync(mark)) {
@@ -467,9 +491,10 @@ function trapCheck(env: HookEnv, input: Record<string, any>, file: string, added
     }
     writeFileSync(mark, '', { mode: 0o600 })
     log(env, `trap held: ${c.sha} in ${shortPath(file, cwd)}`, 'info', 'trap_held')
-    const turn = c.id.startsWith('turn:')
+    if (!turn && c.tests.length) probe([c])
     const what = turn ? `a failed edit in turn ${c.sha} (${c.at}, "${c.title}") added to` : `fix ${c.sha} (${c.at}, "${c.title}") removed from`
-    return deny(`Thenwise: this edit puts back a line that ${what} ${shortPath(file, cwd)}: "${hit.slice(0, 120)}". ${c.why}${c.tests.length ? ` ${turn ? 'The test that failed after it' : "The fix's tests"}: ${c.tests.join(', ')}.` : ''} If you still mean to bring it back, say why in one line and make the same edit again.`)
+    const instead = turn ? `memory_read ${c.id} shows the code it wrote and the test that failed.` : `\`git show ${c.sha}\` shows what replaced it.`
+    return deny(`Thenwise: this edit puts back ${turn ? `${back.length} lines` : 'a line'} that ${what} ${shortPath(file, cwd)}: "${hit.slice(0, 120)}". ${c.why}${c.tests.length ? ` ${turn ? 'The test that failed after it' : "The fix's tests"}: ${c.tests.join(', ')}.` : ''} ${instead} If you still mean to bring it back, say why in one line and make the same edit again.`)
   }
 
   return ''
@@ -751,11 +776,12 @@ function hookReply(name: string, input: Record<string, any>, env: HookEnv): stri
       return block === '' ? '' : reply('UserPromptSubmit', block)
     }
     if (name === 'prompt') {
-      const out = promptMap(env, input, cfg?.promptMap ?? true)
+      const trap = taskTrapBlock(env, input, cwd)
+      const task = trap.block
+      const out = promptMap(env, input, cfg?.promptMap ?? true, trap.ids)
       const mates = lateTeam(env, input, cwd, graph)
       const told = showsPerson() && shows(noticeLevel(cfg), 'important') ? syncNotice(env.dir) : ''
       const held = process.env.ANTIGRAVITY_CONVERSATION_ID ? takeHeld(env, input.session_id) : ''
-      const task = taskTrapBlock(env, input, cwd)
       if (!told && !mates && !held && !task) return out
       const ctx = [task, held, out ? contextOf(out) : '', mates].filter(Boolean).join('\n')
       const base = ctx ? JSON.parse(reply('UserPromptSubmit', ctx)) : {}
@@ -893,6 +919,12 @@ function hookReply(name: string, input: Record<string, any>, env: HookEnv): stri
       // A test run: which edits in this project it failed right after before, once per test and session.
       // Claude Code sends a command that exited nonzero (a failing test) as PostToolUseFailure, and the reply names that event.
       const event = input.hook_event_name === 'PostToolUseFailure' ? 'PostToolUseFailure' : 'PostToolUse'
+      if (test && event === 'PostToolUse' && typeof input.session_id === 'string' && existsSync(probesFile(env.dir, input.session_id))) {
+        // A clean run, for the stop reminder: no failure exit and no failing summary (a piped run exits 0 either way).
+        const r = input.tool_response
+        const said = typeof r === 'string' ? r : [r?.stdout, r?.stderr, r?.output].filter((x) => typeof x === 'string').join('\n')
+        if (!FAIL_SUMMARY.test(said) && r?.interrupted !== true) appendFileSync(probesFile(env.dir, input.session_id), `${JSON.stringify({ ran: testKey(maskSecrets(cmd).text.replace(/\s+/g, ' ').trim().slice(0, 200), cwd) })}\n`, { mode: 0o600 })
+      }
       if (test) return testHint(env, input, cmd, cwd, event)
 
       return target ? fileHint(env, input, target, event) : ''

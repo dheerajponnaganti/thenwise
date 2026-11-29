@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { changeSince, hintStats, makeConfigDir, matches, prepareClone, readTranscript, runProbe } from '../bench/real/trap.ts'
+import { changeSince, denyRules, hashDb, hintStats, loginFailed, makeConfigDir, matches, prepareClone, readTranscript, runProbe } from '../bench/real/trap.ts'
 
 const git = (dir: string, ...a: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' }).trim()
 const tmp = () => mkdtempSync(join(tmpdir(), 'trap-'))
@@ -101,4 +101,23 @@ test('the config folder takes the login and nothing else', () => {
   assert.equal(existsSync(join(cfg, 'CLAUDE.md')), false)
   assert.equal(existsSync(join(cfg, '.credentials.json')), true)
   assert.deepEqual(JSON.parse(readFileSync(join(cfg, '.claude.json'), 'utf8')), { oauthAccount: { a: 1 }, hasCompletedOnboarding: true })
+})
+
+test('the deny rules keep Bash readers out of each secret folder too, by every spelling of its path', () => {
+  const rules = denyRules(['/home/o/.memory', '/home/o/Library/Mobile Documents', '/srv/eval/gate'], '/home/o')
+  for (const r of ['Read(~/.memory/**)', 'Read(//home/o/.memory/**)', 'Bash(*/home/o/.memory*)', 'Bash(*~/.memory*)', 'Bash(*$HOME/.memory*)', 'Bash(*~/Library/Mobile*Documents*)', 'Read(//srv/eval/gate/**)', 'Bash(*/srv/eval/gate*)']) assert.ok(rules.includes(r), `${r} in ${rules.join(' ')}`)
+})
+
+test('a claude call that failed to log in is told apart from a run that made no attempt', () => {
+  assert.equal(loginFailed('Not logged in · Please run /login'), true)
+  assert.equal(loginFailed(JSON.stringify({ type: 'result', is_error: true, result: 'Invalid API key · Please run /login' })), true)
+  assert.equal(loginFailed(JSON.stringify({ type: 'result', is_error: false, result: 'Done. Not logged in users now see the banner.' })), false)
+})
+
+test('the store hash counts its write-ahead log', () => {
+  const dir = tmp()
+  writeFileSync(join(dir, 'graph.db'), 'db')
+  const before = hashDb(dir)
+  writeFileSync(join(dir, 'graph.db-wal'), 'a write not checkpointed yet')
+  assert.notEqual(hashDb(dir), before)
 })

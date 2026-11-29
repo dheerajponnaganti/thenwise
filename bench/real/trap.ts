@@ -65,7 +65,14 @@ export function copyStore(from: string, to: string): void {
     execFileSync('cp', ['-R', `${from}/.`, to])
   }
 }
-export const hashDb = (store: string) => (existsSync(join(store, 'graph.db')) ? createHash('sha256').update(readFileSync(join(store, 'graph.db'))).digest('hex') : '')
+/** The store's hash, its write-ahead log included: a write that has not reached graph.db yet sits in graph.db-wal. */
+export const hashDb = (store: string) => {
+  if (!existsSync(join(store, 'graph.db'))) return ''
+  const h = createHash('sha256').update(readFileSync(join(store, 'graph.db')))
+  if (existsSync(join(store, 'graph.db-wal'))) h.update(readFileSync(join(store, 'graph.db-wal')))
+
+  return h.digest('hex')
+}
 const list = (dir: string): string[] => (existsSync(dir) ? readdirSync(dir, { recursive: true, withFileTypes: true }).filter(e => e.isFile()).map(e => join(e.parentPath, e.name).slice(dir.length + 1)) : [])
 /** Files in the run's store that the frozen store did not have, outside hook-state and logs. */
 export const newFiles = (frozen: string, copy: string) => {
@@ -85,6 +92,33 @@ export function makeConfigDir(cfg: string, home: string): void {
     const all = JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8')) as Record<string, unknown>
     writeFileSync(join(cfg, '.claude.json'), JSON.stringify({ oauthAccount: all.oauthAccount, hasCompletedOnboarding: true }))
   } catch { /* no account file: the credentials file alone may do */ }
+}
+
+/** B13: deny rules that keep the agent out of `paths` (globs allowed): the Read tool, and the Bash readers it may run (cat,
+ * grep and the rest), which Read rules do not reach. Each path by its absolute, ~ and $HOME spelling; a space may be escaped. */
+export function denyRules(paths: string[], home: string): string[] {
+  return paths.flatMap((p) => {
+    const tilde = p.startsWith(`${home}/`) ? p.slice(home.length) : ''
+    // A Read rule takes an absolute path after //; a single / is relative to the settings file.
+    const read = tilde ? [`Read(~${tilde}/**)`, `Read(/${p}/**)`] : [`Read(/${p}/**)`]
+    const bash = [p, ...(tilde ? [`~${tilde}`, `$HOME${tilde}`] : [])].map((s) => `Bash(*${s.replace(/ /g, '*')}*)`)
+
+    return [...read, ...bash]
+  })
+}
+/** B13: fetches that could pull the future. git clone of a hosted remote outside the clone ignores its insteadOf rule. */
+export const NO_NETWORK = ['Bash(git clone:*)', 'Bash(*git clone*)', 'Bash(*git -C * clone*)', 'Bash(curl:*)', 'Bash(*curl *)', 'Bash(wget:*)', 'Bash(*wget *)', 'Bash(gh:*)', 'Bash(*gh api*)']
+
+/** B14: a claude call that never got to work because the login failed: not logged in, a bad API key, or an error result
+ * that says so. Such a run is no attempt and must not be scored as one. */
+export function loginFailed(stdout: string): boolean {
+  const LOGIN = /not logged in|invalid api key|please run \/login|oauth token (?:has )?expired/i
+  try {
+    const r = JSON.parse(stdout) as { is_error?: boolean; result?: string }
+    return r.is_error === true && LOGIN.test(String(r.result ?? ''))
+  } catch {
+    return LOGIN.test(stdout)
+  }
 }
 
 /** B7: node_modules at the base commit, installed once per commit and copied into each clone. */

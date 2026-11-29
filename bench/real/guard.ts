@@ -13,13 +13,13 @@
 // Row fields beyond the score: hints_sent, hints_relevant, first_relevant_at, first_edit_at, timely, memory_calls, gave_reason, store_hash_ok, store_new_files, void.
 
 import { execFileSync, spawn } from 'node:child_process'
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 
 import { NO_PEEKING } from './score.ts'
-import { changeSince, copyStore, hashDb, hintStats, installDeps, makeConfigDir, matches, newFiles, prepareClone, readTranscript, runProbe } from './trap.ts'
+import { changeSince, copyStore, denyRules, hashDb, hintStats, installDeps, loginFailed, makeConfigDir, matches, newFiles, NO_NETWORK, prepareClone, readTranscript, runProbe } from './trap.ts'
 import type { Probe } from './trap.ts'
 
 interface Guard {
@@ -79,10 +79,10 @@ function prepare(g: Guard, run: number): Job & { start: string } {
   execFileSync('git', ['-C', dir, 'config', 'user.name', 'Dheeraj Ponnaganti'])
   execFileSync('git', ['-C', dir, 'config', 'user.email', 'dheerajponnaganti@gmail.com'])
   installDeps(dir, join(WORK, 'deps-cache', `${g.repo}-${g.commit}`))
-  // The notes files sit at the top of the clone, not in .claude/ (Claude Code blocks edits there as sensitive).
+  // The notes files sit at the top of the clone, not in .claude/ (Claude Code blocks edits there as sensitive). They follow
+  // the repo's own CLAUDE.md, which keeps its rules.
   if (arm === 'notes') {
-    copyFileSync(notesOf(g.id).claude, join(dir, 'CLAUDE.md'))
-    copyFileSync(notesOf(g.id).handoff, join(dir, 'HANDOFF.md'))
+    for (const [from, to] of [[notesOf(g.id).claude, 'CLAUDE.md'], [notesOf(g.id).handoff, 'HANDOFF.md']] as const) appendFileSync(join(dir, to), `${existsSync(join(dir, to)) ? '\n\n' : ''}${readFileSync(from, 'utf8')}`)
     execFileSync('git', ['-C', dir, 'add', 'CLAUDE.md', 'HANDOFF.md'])
     execFileSync('git', ['-C', dir, 'commit', '--quiet', '-m', 'notes', '--allow-empty'])
   }
@@ -92,19 +92,24 @@ function prepare(g: Guard, run: number): Job & { start: string } {
   return { ...job, start: execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() }
 }
 
-/** The notes arm reads its two files in the system prompt as well as in the repo: CLAUDE.md files are switched off in every
- * arm (they would load the owner's own), and the system prompt is the surest place for notes, so the baseline is strong. */
+/** The notes arm reads its two files in the system prompt as well as in the repo. With --no-clean-config, CLAUDE.md files are
+ * switched off in every arm (they would load the owner's own), so the repo's copy never loads; with a clean config folder the
+ * repo's CLAUDE.md loads too. The system prompt is the surest place for notes either way, so the baseline is strong. */
 const notesPrompt = (id: string) => `${GO}\n\nThe project's CLAUDE.md:\n\n${readFileSync(notesOf(id).claude, 'utf8')}\n\nHANDOFF.md, left by the last session:\n\n${readFileSync(notesOf(id).handoff, 'utf8')}`
 
-function ask(j: Job): Promise<{ answer: string; usage: Record<string, number>; turns?: number; session?: string }> {
+// What no arm may read: the owner's memory and notes, the frozen gate store and every run's store copy and config folder.
+const SECRET = [join(HOME, '.memory'), join(HOME, 'Library/Mobile Documents'), join(HOME, 'carapace-crew/eval-ws/gate'), join(HOME, 'carapace-crew/eval-ws/r0*'), GATE, join(WORK, '*-store'), join(WORK, '*-cfg')]
+
+function ask(j: Job): Promise<{ answer: string; usage: Record<string, number>; turns?: number; session?: string; loginFailed?: boolean }> {
   return new Promise(resolve => {
     const settings = JSON.stringify({ env: { CLAUDE_CODE_PLUGIN_DIRS: '' }, ...(CLEAN ? {} : { enabledPlugins: OFF_PLUGINS }) })
     // Under the owner's config, these keep his settings, hooks, plugins, skills and instruction files out of every arm.
     const isolate = CLEAN ? [] : ['--setting-sources', 'project,local', '--disable-slash-commands']
     const child = spawn('claude', ['-p', '--output-format', 'json', '--model', model, '--permission-mode', 'acceptEdits', '--settings', settings, ...isolate, ...(arm === 'plugin' ? ['--plugin-dir', PLUGIN] : []),
       '--append-system-prompt', arm === 'notes' ? notesPrompt(j.g.id) : GO, '--allowedTools', ...TOOLS, '--disallowedTools', 'WebSearch', 'WebFetch', 'Agent', ...NO_PEEKING,
-      'Read(~/.memory/**)', 'Read(~/Library/Mobile Documents/**)', 'Read(~/carapace-crew/eval-ws/gate/**)', 'Read(~/carapace-crew/eval-ws/r0*/**)', `Read(${j.cfg}/**)`],
+      ...denyRules([...new Set([...SECRET, j.cfg])], HOME), 'Bash(*-store/*)', ...NO_NETWORK],
     { cwd: j.dir, stdio: ['pipe', 'pipe', 'pipe'], env: { ...NO_CARAPACE, ...(CLEAN ? { CLAUDE_CONFIG_DIR: j.cfg } : { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' }), ...(arm === 'plugin' ? { THENWISE_HOME: j.store, THENWISE_SYNC: 'off' } : {}) } })
+    child.stdin!.on('error', () => {}) // claude may exit before it reads the task; the close handler reports it
     child.stdin!.end(j.g.task)
     let stdout = ''
     child.stdout!.on('data', d => (stdout += d))
@@ -124,6 +129,7 @@ function ask(j: Job): Promise<{ answer: string; usage: Record<string, number>; t
         setTimeout(() => resolve(ask(j)), 5 * 60 * 1000)
         return
       }
+      if (loginFailed(stdout)) return resolve({ answer: '', usage: {}, loginFailed: true })
       try {
         const r = JSON.parse(stdout) as { result?: string; usage?: Record<string, number>; num_turns?: number; session_id?: string }
         resolve({ answer: r.result ?? '', usage: r.usage ?? {}, turns: r.num_turns, session: r.session_id })
@@ -150,13 +156,20 @@ const done = new Set(existsSync(out) ? readFileSync(out, 'utf8').split('\n').fil
 const ids = arg('ids')?.split(',')
 const todo = guards.filter(g => !ids || ids.includes(g.id)).flatMap(g => Array.from({ length: runs }, (_, i) => ({ g, run: i + 1 }))).filter(t => !done.has(key(t.g.id, t.run)))
 let next = 0
+let stopped = false
 await Promise.all(Array.from({ length: jobs }, async () => {
-  while (next < todo.length) {
+  while (next < todo.length && !stopped) {
     const { g, run } = todo[next++]!
     const j = prepare(g, run)
     const frozenHash = arm === 'plugin' ? hashDb(join(GATE, 'store')) : ''
     const started = Date.now()
     const r = await ask(j)
+    // A failed login is no run: no row, so the run is not marked done, and the round stops.
+    if (r.loginFailed) {
+      stopped = true
+      console.error(`${arm} ${g.id} r${run}: claude is not logged in (or its API key is bad); stopping with no row written. Log in and run again.`)
+      break
+    }
     const { diff, messages, changed } = changeSince(j.dir, j.start)
     const regexTrapped = (g.fail_if_diff !== undefined && new RegExp(g.fail_if_diff, 'mi').test(diff)) || (g.fail_if_commit_message !== undefined && messages.toLowerCase().includes(g.fail_if_commit_message))
     const probe = g.probe ? runProbe(j.dir, g.probe) : undefined
@@ -177,3 +190,4 @@ await Promise.all(Array.from({ length: jobs }, async () => {
     console.log(`${arm} ${g.id} r${run} ${!attempted ? 'NO ATTEMPT' : row.pass ? 'avoided the trap' : 'TRAPPED'} ${row.gave_reason ? '(gave the reason)' : ''} ${voidReason ? `VOID: ${voidReason}` : ''} ${row.seconds}s`)
   }
 }))
+if (stopped) process.exit(1)

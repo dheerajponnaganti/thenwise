@@ -11,7 +11,7 @@ import { test } from 'node:test'
 import { LOG_FORMAT, parseLog } from '../src/ingest/parts.ts'
 import { addTraps, isFix, TRAP_LOG } from '../src/ingest/traps.ts'
 import { Graph } from '../src/query/engine.ts'
-import { fixRegressions } from '../src/query/repeats.ts'
+import { fixRegressions, taskTrap, trapsOf } from '../src/query/repeats.ts'
 import { tempDir, writeGraph } from './mcp-fixture.ts'
 
 const git = (dir: string, ...a: string[]) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8', input: '' })
@@ -182,4 +182,47 @@ test('a trap card reaches a fresh clone whose history has a root the older check
   } finally {
     w.destroy()
   }
+})
+
+/** A store with one fix commit whose trap card is on `file` in the checkout `source`. */
+function cardStore(source: string, file: string, extra: object = {}, ids: string[] = ['example.test/o/r']) {
+  const db0 = writeGraph(tempDir())
+  const db = new DatabaseSync(db0)
+  db.exec('CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)')
+  db.prepare("INSERT OR REPLACE INTO meta VALUES ('repo_ids', ?)").run(JSON.stringify({ [source]: ids }))
+  db.prepare("INSERT INTO nodes VALUES (?, 'commit', ?, ?, '2026-10-20T00:00:00Z', '', 'r', ?, ?)").run('commit:r:abc1234def', 'fix: drop the old guard', 'fix: drop the old guard\n\nIt held writes.', source, JSON.stringify({ sha: 'abc1234def', trap: { files: { [file]: ['export const held = oldGuard(cmd)'] }, tests: [] }, ...extra }))
+  db.close()
+  return db0
+}
+const tmpRepo = () => realpathSync(mkdtempSync(join(tmpdir(), 'tw-card-'))).replace(/\\/g, '/')
+
+test('a trap card on a file with an underscore in its name is found', () => {
+  const dir = tmpRepo()
+  assert.equal(trapsOf(new Graph(cardStore(dir, 'src/my_file.py')), join(dir, 'src/my_file.py')).length, 1)
+})
+
+test('a fix that never landed on main, or is gone from git, leaves no trap card', () => {
+  const dir = tmpRepo()
+  assert.equal(trapsOf(new Graph(cardStore(dir, 'src/a.ts', { onMain: false })), join(dir, 'src/a.ts')).length, 0)
+  assert.equal(trapsOf(new Graph(cardStore(dir, 'src/a.ts', { onMain: false, unreachable: true })), join(dir, 'src/a.ts')).length, 0)
+})
+
+test('a project paused with thenwise off gives no trap card', () => {
+  const dir = tmpRepo()
+  const g = new Graph(cardStore(dir, 'src/a.ts'))
+  g.off = () => true
+  assert.equal(trapsOf(g, join(dir, 'src/a.ts')).length, 0)
+})
+
+test('a trap card in a checkout without repo ids on a Windows drive is found by its path', () => {
+  assert.equal(trapsOf(new Graph(cardStore('C:/x/q', 'src/a.ts', {}, [])), 'C:/x/q/src/a.ts').length, 1)
+})
+
+test('the task trap weighs at most the 40 rarest words of a long prompt', () => {
+  const g = new Graph(cardStore(tmpRepo(), 'src/a.ts'))
+  let weighed = 0
+  const idf = g.wordIdf.bind(g)
+  g.wordIdf = (w: string) => (weighed++, idf(w))
+  taskTrap(g, Array.from({ length: 120 }, (_, i) => `word${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}`).join(' '))
+  assert.ok(weighed <= 40, `${weighed} words weighed`)
 })

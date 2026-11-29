@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 
 import { remoteId, repoIds } from '../src/ingest/repos.ts'
+import { Graph } from '../src/query/engine.ts'
 import { git, World } from './world.ts'
 
 /** One chat as Claude Code writes it: an edit to `file`, then a test run that fails. */
@@ -91,6 +92,64 @@ test('repo ids: remote forms normalise to one id, a local path is no remote, and
     git(w.home, 'clone', '-q', '--depth', '1', pathToFileURL(a).href, shallow)
     git(shallow, 'remote', 'remove', 'origin')
     assert.deepEqual(repoIds(shallow), [], 'the cut of a shallow clone is no root')
+  } finally {
+    w.destroy()
+  }
+})
+
+test('a fresh clone with a hosted remote anchors to the ingested clone without walking its history', () => {
+  const w = new World()
+  try {
+    const first = join(w.home, 'first')
+    repo(first, 'x\n')
+    git(first, 'remote', 'add', 'origin', 'https://git.example.test/o/x.git')
+    chat(w, 'c-first', '2026-10-10T10:00:00Z', first, join(first, 'src/x.ts'), 'node --test test/x.test.ts', '-home-first')
+    w.cfg.roots.push(first)
+    w.archive()
+    w.ingest('x.db', { db: join(w.memDir, 'graph.db') })
+    // A second clone as the trap runner makes one: its hosted remote put back by name.
+    const fresh = join(w.home, 'fresh')
+    git(w.home, 'clone', '-q', first, fresh)
+    git(fresh, 'remote', 'set-url', 'origin', 'https://git.example.test/o/x.git')
+    const g = new Graph(join(w.memDir, 'graph.db'))
+    const want = g.anchorOf(join(first, 'src/x.ts'))
+    g.scopeTo(fresh)
+    const trace = join(w.home, 'git-trace.txt')
+    process.env.GIT_TRACE = trace
+    let got = ''
+    try {
+      got = g.anchorOf(join(fresh, 'src/x.ts'))
+    } finally {
+      delete process.env.GIT_TRACE
+    }
+    assert.equal(got, want)
+    assert.ok(!(existsSync(trace) ? readFileSync(trace, 'utf8') : '').includes('rev-list'), 'no history walk in the hook path')
+  } finally {
+    w.destroy()
+  }
+})
+
+test('a file of another known repo, named by its absolute path, still has its history with a scope set', async () => {
+  const { tempDir, writeGraph } = await import('./mcp-fixture.ts')
+  const { DatabaseSync } = await import('node:sqlite')
+  const { realpathSync } = await import('node:fs')
+  const w = new World()
+  try {
+    const own = join(w.home, 'own')
+    const other = join(w.home, 'other')
+    repo(own, 'x\n')
+    repo(other, 'y\n')
+    const db0 = writeGraph(tempDir())
+    const db = new DatabaseSync(db0)
+    db.exec('CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)')
+    const [o, t] = [own, other].map((d) => realpathSync(d).replace(/\\/g, '/'))
+    db.prepare("INSERT OR REPLACE INTO meta VALUES ('repo_ids', ?)").run(JSON.stringify({ [o!]: ['example.test/o/own'], [t!]: ['example.test/o/other'] }))
+    db.prepare("INSERT INTO nodes VALUES (?, 'file', 'x.ts', '', '', '', 'p', '', '{}')").run(`file:${t}/src/x.ts`)
+    db.close()
+    const g = new Graph(db0)
+    g.scopeTo(own)
+    assert.deepEqual(g.exact(join(other, 'src/x.ts')).map((e) => e.id), [`file:${t}/src/x.ts`])
+    assert.deepEqual(g.exact('src/x.ts').map((e) => e.id), [], 'a relative path still means this repo')
   } finally {
     w.destroy()
   }

@@ -425,7 +425,7 @@ function trapCheck(env: HookEnv, input: Record<string, any>, file: string, added
   try {
     cards = JSON.parse(readFileSync(join(state, key), 'utf8'))
   } catch {
-    const out = query(env, ['traps', file, ...(cwd ? ['--project', cwd] : [])])
+    const out = query(env, ['traps', file, '--json', ...(cwd ? ['--project', cwd] : [])])
     if (out === undefined) return '' // no answer: the edit goes ahead
     try {
       cards = JSON.parse(out)

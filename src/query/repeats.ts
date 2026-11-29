@@ -8,7 +8,13 @@ import { existsSync } from 'node:fs'
 
 import { tokenize } from '../core/tokenize.ts'
 import { normLine } from '../ingest/traps.ts'
-import type { Graph } from './engine.ts'
+import { normPath } from '../core/vault-index.ts'
+import { type Graph, realish } from './engine.ts'
+
+/** The path from the checkout top in an anchor, '' for a path in no known checkout. */
+const relOf = (anchor: string) => (anchor.includes('\0') ? anchor.slice(anchor.indexOf('\0') + 1) : '')
+/** The known checkout that holds a file, through a symlink or a deleted folder as anchorOf finds it. */
+const topOf = (g: Graph, file: string) => g.topOf(file) || g.topOf(realish(normPath(file)))
 
 interface Card { anchor: string; key: string; file: string; first: string; session: string; exposures: Set<string>; repeats: Set<string> }
 
@@ -18,7 +24,7 @@ export function repeatStats(g: Graph, since = 0) {
     WHERE t.failed = 1 AND t.after IS NOT NULL AND n.source != '' ORDER BY t.at`).all() as { key: string; at: string; file: string; session: string }[]
   const edits = g.db.prepare(`SELECT c.file, min(c.at) AS at, n.source AS session FROM changes c JOIN nodes n ON n.id = c.node
     WHERE n.source != '' GROUP BY c.file, n.source`).all() as { file: string; at: string; session: string }[]
-  const inScope = (file: string) => g.scope === undefined || (!!g.topOf(file) && g.ours(g.topOf(file)))
+  const inScope = (file: string) => g.scope === undefined || (!!topOf(g, file) && g.ours(topOf(g, file)))
   const cards = new Map<string, Card>()
   for (const f of fails) {
     if (!inScope(f.file)) continue
@@ -45,14 +51,14 @@ export function repeatStats(g: Graph, since = 0) {
 /** The meter as text for `thenwise repeats`. */
 export function repeatsReport(g: Graph, since = 0): string {
   const s = repeatStats(g, since)
-  if (!s.cards && !fixRegressions(g, since).length) return 'repeats: no known failure yet (a test that failed right after an edit to a file, or a fix that removed an approach).'
-  const rel = (c: Card) => c.anchor.includes(':') ? c.anchor.slice(c.anchor.indexOf(':') + 1) : c.file
+  const fixes = fixRegressions(g, since) // reads git in every repo: once
+  if (!s.cards && !fixes.length) return 'repeats: no known failure yet (a test that failed right after an edit to a file, or a fix that removed an approach).'
+  const rel = (c: Card) => relOf(c.anchor) || c.file
   const lines = [
     `repeats: ${s.cards} known failure${s.cards === 1 ? '' : 's'} (a test that failed right after an edit to a file).`,
     `${s.exposures} later session${s.exposures === 1 ? '' : 's'} edited one of those files; ${s.repeats} failed the same test again after editing it: a repeat rate of ${Math.round(s.rate * 100)}%.`,
   ]
   if (s.worst.length) lines.push('', 'Repeated most:', ...s.worst.slice(0, 5).map((c) => `- \`${rel(c)}\` with \`${c.key}\`: ${c.repeats.size} of ${c.exposures.size} later sessions`))
-  const fixes = fixRegressions(g, since)
   if (fixes.length) {
     const touched = fixes.filter((f) => f.later > 0)
     const undone = fixes.filter((f) => f.back.length)
@@ -97,29 +103,33 @@ export function fixRegressions(g: Graph, since = 0) {
 }
 
 export interface TrapCard { id: string; sha: string; at: string; title: string; why: string; lines: string[]; tests: string[] }
-/** The trap cards of one file: fixes that removed lines from it, in any checkout of its repo, newest first. */
+/** The trap cards of one file: fixes that removed lines from it, in any checkout of its repo, newest first. A fix that never
+ * landed (a commit off main or gone from git) and a record `thenwise off` hides are no card. */
 export function trapsOf(g: Graph, file: string): TrapCard[] {
   const at = g.anchorOf(file)
-  const rel = at.includes(':') ? at.slice(at.indexOf(':') + 1) : ''
+  const rel = relOf(at)
   if (!rel) return []
-  const rows = g.db.prepare(`SELECT id, title, text, at, source, extra FROM nodes WHERE kind = 'commit' AND extra LIKE ? ORDER BY at DESC`).all(`%"trap"%${JSON.stringify(rel).slice(1, -1).replace(/[\\%_]/g, '\\$&')}%`) as { id: string; title: string; text: string; at: string; source: string; extra: string }[]
+  // canon() joins repos through a chain of shared ids; a card counts only from a checkout that shares one with the scope.
+  const ours = (id: string, path: string) => g.inScope(g.nodes.get(id)) && (g.scope === undefined || g.ours(topOf(g, path)))
+  const rows = g.db.prepare(`SELECT id, title, text, at, source, extra FROM nodes WHERE kind = 'commit' AND extra LIKE ? ESCAPE '\\' ORDER BY at DESC`).all(`%"trap"%${JSON.stringify(rel).slice(1, -1).replace(/[\\%_]/g, '\\$&')}%`) as { id: string; title: string; text: string; at: string; source: string; extra: string }[]
   const out: TrapCard[] = []
   for (const r of rows) {
-    const trap = JSON.parse(r.extra).trap as { files: Record<string, string[]>; tests: string[] } | undefined
+    const x = JSON.parse(r.extra) as { trap?: { files: Record<string, string[]>; tests: string[] }; onMain?: boolean; unreachable?: boolean }
+    const trap = x.trap
     const lines = trap?.files[rel]
-    if (!lines || g.anchorOf(`${r.source}/${rel}`) !== at) continue
+    if (!lines || x.onMain === false || x.unreachable || g.anchorOf(`${r.source}/${rel}`) !== at || !ours(r.id, `${r.source}/${rel}`)) continue
     const subject = r.title.replace(/ \(#\d+\)$/, '').trim()
     const body = r.text.split('\n').filter((l) => l.trim() && l.trim() !== subject && l.trim() !== r.title.trim()).join(' ').replace(/\s+/g, ' ')
     out.push({ id: r.id, sha: r.id.split(':').pop()!.slice(0, 7), at: r.at.slice(0, 10), title: r.title, why: /^(.+?[.!?])(?=\s|$)/.exec(body)?.[1] ?? body.slice(0, 200), lines, tests: trap!.tests })
   }
 
   // A failed edit in a session: the lines it brought in, and the test that failed after it.
-  const base = at.slice(at.indexOf(':') + 1).split('/').pop()!.replace(/[\\%_]/g, '\\$&')
+  const base = rel.split('/').pop()!.replace(/[\\%_]/g, '\\$&')
   const turns = g.db.prepare(`SELECT id, title, at, extra FROM nodes WHERE kind = 'turn' AND extra LIKE ? ESCAPE '\\' ORDER BY at DESC`).all(`%"trap"%${base}%`) as { id: string; title: string; at: string; extra: string }[]
   for (const r of turns) {
     const x = JSON.parse(r.extra) as { trap?: { files: Record<string, string[]>; tests: string[] }; deadEnd?: string }
     for (const [f, lines] of Object.entries(x.trap?.files ?? {})) {
-      if (g.anchorOf(f) !== at) continue
+      if (g.anchorOf(f) !== at || !ours(r.id, f)) continue
       out.push({ id: r.id, sha: r.id.replace(/^turn:/, '').slice(0, 8), at: r.at.slice(0, 10), title: r.title, why: x.deadEnd ?? '', lines, tests: x.trap!.tests })
     }
   }
@@ -127,15 +137,36 @@ export function trapsOf(g: Graph, file: string): TrapCard[] {
   return out
 }
 
+/** A file's cards as text for `thenwise traps <file>`. */
+export function trapsReport(cards: TrapCard[], file: string): string {
+  if (!cards.length) return `traps: none for ${file} (no fix removed lines from it, and no failed edit added lines to it).`
+
+  return [`traps: ${cards.length} for ${file}, newest first.`, ...cards.map((c) => {
+    const turn = c.id.startsWith('turn:')
+    return [`- ${c.at} ${c.id}: ${turn ? `a failed edit in turn ${c.sha}` : `fix ${c.sha} "${c.title}"`}`, ...(c.why ? [`   why: ${c.why}`] : []), ...c.lines.map((l) => `   ${turn ? 'added' : 'removed'}: ${l}`), ...(c.tests.length ? [`   tests: ${c.tests.join(', ')}`] : [])].join('\n')
+  })].join('\n')
+}
+
 const STRUCTURAL = new Set(['undone', 'failed-test', 'marked', 'revert', 'closed-pr'])
-/** At the start of a task: the one record of this project's past failures that shares the most words with the task, when it
- * shares at least three. A failed edit, a test that failed after an edit, or a fix that removed an approach; never a guess. */
 /** Share of a task's word weight a record must hold to count as the same task. In r038 the record of the same task held 0.44
  * to 0.78, an unrelated one 0.07 to 0.19. */
 const TASK_COVER = 0.3
+// Each weighed word costs an index read; a long prompt (Copilot sends it whole) keeps only its rarest words.
+const TASK_WORDS = 40
+/** At the start of a task: the one record of this project's past failures that shares the most words with the task, when it
+ * shares at least three. A failed edit, a test that failed after an edit, or a fix that removed an approach; never a guess. */
 export function taskTrap(g: Graph, prompt: string): { id: string; at: string; text: string } | undefined {
-  const want = new Set(tokenize(prompt).filter((t) => t.length >= 4))
-  if (want.size < 3) return undefined
+  let words = [...new Set(tokenize(prompt).filter((t) => t.length >= 4))]
+  if (words.length < 3) return undefined
+  if (words.length > TASK_WORDS) {
+    let df = new Map<string, number>()
+    try {
+      df = new Map((g.db.prepare(`SELECT word, df FROM vocab WHERE word IN (${words.map(() => '?').join(',')})`).all(...words) as { word: string; df: number }[]).map((r) => [r.word, r.df]))
+    } catch {} // an older store has no vocab: the first words stay
+    // A word missing from the vocabulary is in fewer than three passages: rare.
+    words = words.map((w, i) => ({ w, i })).sort((a, b) => (df.get(a.w) ?? 0) - (df.get(b.w) ?? 0) || a.i - b.i).slice(0, TASK_WORDS).map((x) => x.w)
+  }
+  const want = new Set(words)
   // By weight, not by count: common words (file, read, test) shared with an unrelated record must not raise a warning.
   const weight = Object.fromEntries([...want].map((t) => [t, g.wordIdf(t)]))
   const total = Object.values(weight).reduce((a, w) => a + w, 0)

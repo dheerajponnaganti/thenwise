@@ -5,7 +5,7 @@ import { existsSync, realpathSync, renameSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-import { projectRoot, real, repoIds, repoRoot } from '../ingest/repos.ts'
+import { projectRoot, real, repoIds, repoRoot, rootCommits } from '../ingest/repos.ts'
 
 import { MAX_SYN, SYN_WEIGHT, similarity, trigrams, TYPO_MIN } from './language.ts'
 import { realDay } from '../core/time.ts'
@@ -52,6 +52,8 @@ export const GOOD = 0.5 // idf-weighted query coverage a passage needs to count 
 const K = 60 // RRF constant
 const SUBAGENT = 0.5 // weight of a subagent turn in ranking: crew briefs share boilerplate and crowd out the real answers
 const DUP = 0.8 // word overlap above which two passages of one session count as the same text
+// Bounds the root-commit walk of a fresh clone with no remote: it reads all history, inside a hook's 900 ms.
+const ROOTS_MS = 400
 const TERM_CACHE = 256 // words whose passage sets a server keeps; a long-lived one would otherwise keep every word ever asked
 const HUB = 30 // a file touched by more than this many nodes is a hub
 
@@ -121,12 +123,12 @@ export function swapPending(path: string): void {
 
 const realCache = new Map<string, string>()
 /** A path through its nearest existing folder's real path, so a symlinked or since-deleted path compares with real ones. */
-function realish(path: string): string {
+export function realish(path: string): string {
   const hit = realCache.get(path)
   if (hit !== undefined) return hit
   let dir = path
   let rest = ''
-  for (let i = 0; i < 64 && dir && dir !== '/'; i++) {
+  for (let i = 0; i < 64 && dir && dir !== '/' && !/^[A-Za-z]:\/?$/.test(dir); i++) {
     try {
       const r = normPath(realpathSync(dir)) + rest
       realCache.set(path, r)
@@ -245,7 +247,7 @@ export class Graph {
   /** One id per repo: ids recorded together in any checkout (remotes, root commits) join one group, named by its smallest id.
    * Checkouts differ in what they hold (an older one lacks a root merged in later), so no single id list names the repo. */
   private canon(id: string): string {
-    if (this.canonMemo?.of !== this.scope) {
+    if (!this.canonMemo || this.canonMemo.of !== this.scope) {
       const parent = new Map<string, string>()
       const find = (x: string): string => {
         let r = x
@@ -265,14 +267,17 @@ export class Graph {
     return r
   }
   private scopeIdsMemo?: { of: string; ids: string[] }
-  /** The scope's repo ids: as recorded at ingest, else read from git once (its remotes through the store's ids, and its own roots). */
+  /** The scope's repo ids: as recorded at ingest, else read from git once: its remotes (through the store's ids), or with
+   * none its root commits. Listing roots walks all history, so in a hook it gets a short bound and may give none. */
   private scopeIds(): string[] {
-    if (this.scopeIdsMemo?.of !== this.scope) this.scopeIdsMemo = { of: this.scope!, ids: this.ids[this.scope!] ?? [...new Set([...repoIds(this.scope!, this.ids), ...repoIds(this.scope!)])].sort() }
+    if (this.scopeIdsMemo?.of !== this.scope) {
+      const remotes = this.ids[this.scope!] ? [] : repoIds(this.scope!, this.ids)
+      this.scopeIdsMemo = { of: this.scope!, ids: this.ids[this.scope!] ?? (remotes.length ? remotes : rootCommits(this.scope!, ROOTS_MS)).sort() }
+    }
     return this.scopeIdsMemo!.ids
   }
-  /** The innermost known checkout (or the scope) that holds a path, '' when none. A path without its drive letter matches too. */
-  /** A path as `<repo>:<path from the checkout top>`, the same in every clone and worktree of a repo; the path itself
-   * when it is in no known checkout. */
+  /** A path as `<repo>\0<path from the checkout top>` (no path holds a NUL, so a drive colon never splits it), the same in
+   * every clone and worktree of a repo; the path itself when it is in no known checkout. */
   anchorOf(path: string): string {
     const raw = normPath(path)
     // Through a symlink (/var for /private/var) or a deleted folder, by its nearest real folder.
@@ -282,8 +287,9 @@ export class Graph {
     // A fresh clone the store never ingested anchors by the ids git gives it, as `ours` does, or it matches no card.
     const ids = this.ids[top] ?? (top === this.scope ? this.scopeIds() : [])
 
-    return `${ids.length ? this.canon(ids[0]!) : top}:${p.slice(top.length + 1)}`
+    return `${ids.length ? this.canon(ids[0]!) : top}\0${p.slice(top.length + 1)}`
   }
+  /** The innermost known checkout (or the scope) that holds a path, '' when none. A path without its drive letter matches too. */
   topOf(path: string): string {
     if (!this.roots) this.buildRoots()
     const bare = (k: string) => k.replace(/^[A-Za-z]:(?=\/)/, '')
@@ -505,7 +511,8 @@ export class Graph {
         // A chat may record a path through a symlink (/var for /private/var) while checkouts are stored by real path.
         const path = this.topOf(id.slice(5)) ? id.slice(5) : realish(id.slice(5))
         const top = this.topOf(path)
-        if (top && !this.ours(top)) continue
+        // Another repo's file stays out, unless the query named it by its own absolute path.
+        if (top && !this.ours(top) && bare(path) !== abs) continue
         // A worktree folder inside the repo (Claude Code puts agents' worktrees in .claude/worktrees/<name>) holds the same
         // file, even after the folder is gone: it joins the file at its plain path.
         const inTop = top ? path.slice(top.length + 1) : id

@@ -83,9 +83,9 @@ export function githubSlug(repo: string): string | undefined {
   return (remotes.find((r) => r.name === 'origin') ?? remotes[0])?.slug
 }
 
-const git = (dir: string, args: string[]) => {
+const git = (dir: string, args: string[], timeout = 10_000) => {
   try {
-    return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, windowsHide: true })
+    return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout, windowsHide: true })
   } catch {
     return ''
   }
@@ -116,11 +116,19 @@ export function repoIds(dir: string, known?: Record<string, string[]>, hop = tru
       for (const x of known?.[normPath(real(p))] ?? repoIds(p, known, false)) out.add(x)
     }
   }
-  if (!known && git(dir, ['rev-parse', '--is-shallow-repository']).trim() === 'false') for (const sha of git(dir, ['rev-list', '--max-parents=0', 'HEAD']).split('\n').filter(Boolean)) out.add(sha)
+  if (!known) for (const sha of rootCommits(dir)) out.add(sha)
   const r = [...out].sort()
   if (!known) ids.set(key, r)
 
   return r
+}
+
+/** The root commits of HEAD; none in a shallow clone, whose cut looks like a root, or when git takes longer than `ms`
+ * (the walk reads all history). */
+export function rootCommits(dir: string, ms = 10_000): string[] {
+  if (git(dir, ['rev-parse', '--is-shallow-repository'], ms).trim() !== 'false') return []
+
+  return git(dir, ['rev-list', '--max-parents=0', 'HEAD'], ms).split('\n').filter(Boolean)
 }
 
 /** Each checkout's repo ids, keyed by its folder as search spells project roots (real path, forward slashes): every repo, and

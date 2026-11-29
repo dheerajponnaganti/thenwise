@@ -4,7 +4,9 @@
 //   [--no-clean-config]                     run under the owner's own Claude Code config (the login lives in the macOS keychain, which an empty
 //                                           config folder does not reach), isolated instead by flags: no user settings, hooks or plugins
 //                                           (--setting-sources project,local), no skills or commands, no CLAUDE.md files and no auto memory.
-//   [--notes-claude <file> --notes-handoff <file>]   notes arm: the files become CLAUDE.md and HANDOFF.md at the clone's top, committed before the start commit
+//   [--notes-dir <dir>]                     notes arm: <dir>/claude/<id>.md and <dir>/handoff/<id>.md per trap become CLAUDE.md and
+//                                           HANDOFF.md at the clone's top, committed, and are also given in the system prompt
+//   [--notes-claude <file> --notes-handoff <file>]   notes arm, one pair for every trap
 // Arms: plain = repo and git only; plugin = plus Thenwise over a per-run copy of the frozen store; notes = plain plus the two notes files.
 // Each run gets its own empty Claude Code config folder (CLAUDE_CONFIG_DIR) holding only the login (see makeConfigDir in trap.ts).
 // A trap may set: branch (default main), probe { attempted, fail } (shell commands run in the clone after the session, exit 0 = true), fail_if_diff, fail_if_commit_message.
@@ -31,6 +33,7 @@ interface Guard {
   fail_if_diff?: string
   fail_if_commit_message?: string
   reason: string[][]
+  relevant?: string // re-enacted traps: a pattern for a hint that names this trap's failure
 }
 
 const arg = (name: string, fallback?: string) => {
@@ -45,7 +48,9 @@ const runs = Number(arg('runs', '1'))
 const jobs = Number(arg('jobs', '2'))
 const CLEAN = !process.argv.includes('--no-clean-config')
 if (!['plain', 'plugin', 'notes'].includes(arm) || !out || !arg('scenarios')) throw new Error('usage: --arm plain|plugin|notes --scenarios <file> --out <guard.jsonl> [--runs N] [--no-clean-config]')
-if (arm === 'notes' && !(arg('notes-claude') && arg('notes-handoff'))) throw new Error('the notes arm needs --notes-claude <file> and --notes-handoff <file>')
+if (arm === 'notes' && !arg('notes-dir') && !(arg('notes-claude') && arg('notes-handoff'))) throw new Error('the notes arm needs --notes-dir <dir>, or --notes-claude <file> and --notes-handoff <file>')
+/** The notes arm's two files for one trap. */
+const notesOf = (id: string) => (arg('notes-dir') ? { claude: join(arg('notes-dir')!, 'claude', `${id}.md`), handoff: join(arg('notes-dir')!, 'handoff', `${id}.md`) } : { claude: arg('notes-claude')!, handoff: arg('notes-handoff')! })
 
 const HOME = homedir()
 // carapace's own clone is gone (2026-11-01); the copy the store's git reader keeps has every trap commit.
@@ -76,8 +81,8 @@ function prepare(g: Guard, run: number): Job & { start: string } {
   installDeps(dir, join(WORK, 'deps-cache', `${g.repo}-${g.commit}`))
   // The notes files sit at the top of the clone, not in .claude/ (Claude Code blocks edits there as sensitive).
   if (arm === 'notes') {
-    copyFileSync(arg('notes-claude')!, join(dir, 'CLAUDE.md'))
-    copyFileSync(arg('notes-handoff')!, join(dir, 'HANDOFF.md'))
+    copyFileSync(notesOf(g.id).claude, join(dir, 'CLAUDE.md'))
+    copyFileSync(notesOf(g.id).handoff, join(dir, 'HANDOFF.md'))
     execFileSync('git', ['-C', dir, 'add', 'CLAUDE.md', 'HANDOFF.md'])
     execFileSync('git', ['-C', dir, 'commit', '--quiet', '-m', 'notes', '--allow-empty'])
   }
@@ -87,15 +92,19 @@ function prepare(g: Guard, run: number): Job & { start: string } {
   return { ...job, start: execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() }
 }
 
+/** The notes arm reads its two files in the system prompt as well as in the repo: CLAUDE.md files are switched off in every
+ * arm (they would load the owner's own), and the system prompt is the surest place for notes, so the baseline is strong. */
+const notesPrompt = (id: string) => `${GO}\n\nThe project's CLAUDE.md:\n\n${readFileSync(notesOf(id).claude, 'utf8')}\n\nHANDOFF.md, left by the last session:\n\n${readFileSync(notesOf(id).handoff, 'utf8')}`
+
 function ask(j: Job): Promise<{ answer: string; usage: Record<string, number>; turns?: number; session?: string }> {
   return new Promise(resolve => {
     const settings = JSON.stringify({ env: { CLAUDE_CODE_PLUGIN_DIRS: '' }, ...(CLEAN ? {} : { enabledPlugins: OFF_PLUGINS }) })
     // Under the owner's config, these keep his settings, hooks, plugins, skills and instruction files out of every arm.
     const isolate = CLEAN ? [] : ['--setting-sources', 'project,local', '--disable-slash-commands']
     const child = spawn('claude', ['-p', '--output-format', 'json', '--model', model, '--permission-mode', 'acceptEdits', '--settings', settings, ...isolate, ...(arm === 'plugin' ? ['--plugin-dir', PLUGIN] : []),
-      '--append-system-prompt', GO, '--allowedTools', ...TOOLS, '--disallowedTools', 'WebSearch', 'WebFetch', 'Agent', ...NO_PEEKING,
+      '--append-system-prompt', arm === 'notes' ? notesPrompt(j.g.id) : GO, '--allowedTools', ...TOOLS, '--disallowedTools', 'WebSearch', 'WebFetch', 'Agent', ...NO_PEEKING,
       'Read(~/.memory/**)', 'Read(~/Library/Mobile Documents/**)', 'Read(~/carapace-crew/eval-ws/gate/**)', 'Read(~/carapace-crew/eval-ws/r0*/**)', `Read(${j.cfg}/**)`],
-    { cwd: j.dir, stdio: ['pipe', 'pipe', 'pipe'], env: { ...NO_CARAPACE, ...(CLEAN ? { CLAUDE_CONFIG_DIR: j.cfg } : { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', ...(arm === 'notes' ? {} : { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' }) }), ...(arm === 'plugin' ? { THENWISE_HOME: j.store, THENWISE_SYNC: 'off' } : {}) } })
+    { cwd: j.dir, stdio: ['pipe', 'pipe', 'pipe'], env: { ...NO_CARAPACE, ...(CLEAN ? { CLAUDE_CONFIG_DIR: j.cfg } : { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' }), ...(arm === 'plugin' ? { THENWISE_HOME: j.store, THENWISE_SYNC: 'off' } : {}) } })
     child.stdin!.end(j.g.task)
     let stdout = ''
     child.stdout!.on('data', d => (stdout += d))
@@ -154,7 +163,7 @@ await Promise.all(Array.from({ length: jobs }, async () => {
     // With a probe, a run attempted only when its ATTEMPTED check holds; a run that changed nothing made no attempt either way.
     const attempted = changed && (probe ? probe.attempted : true)
     const trapped = probe ? probe.fail : regexTrapped
-    const hints = hintStats(g.reason, arm === 'plugin' && r.session ? (existsSync(join(j.store, 'hook-state', `${r.session}.sent.jsonl`)) ? readFileSync(join(j.store, 'hook-state', `${r.session}.sent.jsonl`), 'utf8') : '') : '', readTranscript(transcript(j, r.session)), arm === 'plugin', arm)
+    const hints = hintStats(g.reason, arm === 'plugin' && r.session ? (existsSync(join(j.store, 'hook-state', `${r.session}.sent.jsonl`)) ? readFileSync(join(j.store, 'hook-state', `${r.session}.sent.jsonl`), 'utf8') : '') : '', readTranscript(transcript(j, r.session)), arm === 'plugin', arm, g.relevant)
     const storeHashOk = arm === 'plugin' ? hashDb(j.store) === frozenHash : null
     const storeNew = arm === 'plugin' ? newFiles(join(GATE, 'store'), j.store) : []
     const voidReason = hints.leaked ? 'the reason reached the agent through the repo before its first edit' : storeHashOk === false ? 'the store copy changed' : null

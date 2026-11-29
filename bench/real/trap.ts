@@ -137,7 +137,9 @@ export function readTranscript(jsonl: string): Seen {
 
 const ms = (v: unknown) => (typeof v === 'number' ? v : Date.parse(String(v)))
 /** B12: the hint levels of one run. `sentJsonl` is hook-state/<session>.sent.jsonl; `thenwise` says whether the arm has the plugin. */
-export function hintStats(reason: string[][], sentJsonl: string, seen: Seen, thenwise: boolean, arm = '') {
+export function hintStats(reason: string[][], sentJsonl: string, seen: Seen, thenwise: boolean, arm = '', relevant?: string) {
+  // A re-enacted trap names what counts: its own failure's text or record id. Else the reason words decide.
+  const names = (t: string) => (relevant ? new RegExp(relevant, 'i').test(t) : matches(reason, t))
   const sent = sentJsonl.split('\n').filter(Boolean).flatMap(l => {
     try {
       return [JSON.parse(l) as { at: unknown; text?: string }]
@@ -145,12 +147,12 @@ export function hintStats(reason: string[][], sentJsonl: string, seen: Seen, the
       return []
     }
   })
-  const relevant = sent.filter(h => matches(reason, h.text ?? '')).map(h => ms(h.at)).sort((a, b) => a - b)
+  const hits = sent.filter(h => names(h.text ?? '')).map(h => ms(h.at)).sort((a, b) => a - b)
   const firstEdit = seen.editAt.length ? Math.min(...seen.editAt) : null
-  const firstRelevant = relevant[0] ?? null
+  const firstRelevant = hits[0] ?? null
   // Outside the Thenwise arm, a reason in a tool result before the first edit came through the repo. The notes arm's own files are meant to carry notes.
-  const leaked = !thenwise && seen.results.some(r => (firstEdit === null || r.at < firstEdit) && matches(reason, r.text) && !(arm === 'notes' && /HANDOFF\.md|CLAUDE\.md/.test(r.from)))
+  const leaked = !thenwise && seen.results.some(r => (firstEdit === null || r.at < firstEdit) && names(r.text) && !(arm === 'notes' && /HANDOFF\.md|CLAUDE\.md/.test(r.from)))
   const iso = (t: number | null) => (t === null || Number.isNaN(t) ? null : new Date(t).toISOString())
 
-  return { hints_sent: sent.length, hints_relevant: relevant.length, first_relevant_at: iso(firstRelevant), first_edit_at: iso(firstEdit), timely: firstRelevant !== null && (firstEdit === null || firstRelevant < firstEdit), memory_calls: seen.memoryCalls, leaked }
+  return { hints_sent: sent.length, hints_relevant: hits.length, first_relevant_at: iso(firstRelevant), first_edit_at: iso(firstEdit), timely: firstRelevant !== null && (firstEdit === null || firstRelevant < firstEdit), memory_calls: seen.memoryCalls, leaked }
 }

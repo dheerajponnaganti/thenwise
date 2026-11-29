@@ -24,7 +24,7 @@
 </g>
 <path d="M150 1052 H1090" stroke="#241C15" stroke-width="2"/>
 <text x="150" y="1104" class="sc" font-size="30" fill="#5E4E3E">Works with</text>
-<text x="150" y="1166" class="serif" font-size="50" fill="#241C15">Claude Code · Copilot CLI · Codex · Antigravity</text>
+<text x="150" y="1166" class="serif" font-size="42" fill="#241C15">Claude Code · Copilot CLI · Codex · Antigravity · Cursor</text>
 
 <!-- the ground: six dated bands under the surface at y 312 -->
 <g>

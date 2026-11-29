@@ -18,7 +18,7 @@ import { codexConverter } from '../ingest/codex.ts'
 import { copilotConverter, copilotDir } from '../ingest/copilot.ts'
 import { hasPlanFiles, snapshotAll, snapshotBefore, snapshotNear } from '../ingest/plans.ts'
 import { dropLock, lockHeld, takeLock } from '../ingest/lock.ts'
-import { real, repoRoot } from '../ingest/repos.ts'
+import { checkoutTop, real, repoRoot } from '../ingest/repos.ts'
 import { parseSession } from '../ingest/transcript.ts'
 import { tighten } from '../privacy/perms.ts'
 import { activeProjects, loadShares } from '../teams/chats.ts'
@@ -356,7 +356,7 @@ function hintBlock(env: HookEnv, input: Record<string, any>, file: string): stri
   const cwd = String(input.cwd ?? '')
   if (typeof session !== 'string' || !existsSync(join(env.dir, 'graph.db'))) return ''
   if (seen(env, session, input.agent_id, file)) return ''
-  const path = shortPath(file, cwd)
+  const path = shortPath(file, (cwd && checkoutTop(cwd)) || cwd) // from the checkout top, so a chat in a subfolder asks as the repo names it
   const out = query(env, ['trace', path, ...(cwd ? ['--project', cwd] : [])])
   if (out === undefined) return '' // no answer: the next Read asks again
   markSeen(env, session, input.agent_id, file) // a file with no history is not asked again this session

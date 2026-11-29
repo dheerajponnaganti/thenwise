@@ -5,7 +5,7 @@ import { existsSync, renameSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-import { githubSlug, projectRoot, real, repoRoot } from '../ingest/repos.ts'
+import { projectRoot, real, repoIds, repoRoot } from '../ingest/repos.ts'
 
 import { MAX_SYN, SYN_WEIGHT, similarity, trigrams, TYPO_MIN } from './language.ts'
 import { realDay } from '../core/time.ts'
@@ -136,7 +136,7 @@ export class Graph {
   off?: (folder: string) => boolean
   private roots?: Map<string, string>
   private known: string[] = []
-  private slugs: Record<string, string> = {} // project root -> GitHub owner/name, from the store's meta
+  private ids: Record<string, string[]> = {} // checkout folder -> its repo ids (remotes, root commits), from the store's meta
   private keyRoots = new Map<string, string>() // a chat folder's name in ~/.claude/projects -> its project folder
   private vocab?: { word: string; df: number }[]
   private idfCache = new Map<string, { set: { size: number; has(r: number): boolean }; idf: number }>()
@@ -200,18 +200,34 @@ export class Graph {
     this.scope = repo ? normPath(real(repo)) : undefined
     this.clones = undefined
   }
-  private clones: { of: string; roots: Set<string> } | undefined
-  /** Whether a project root is the scope's project: the scope itself, or another checkout of the same GitHub repo
-   * (a second clone, a copy in a scratch folder), by the slugs the store recorded at ingest. */
+  private clones: { of: string; ids: Set<string>; memo: Map<string, boolean> } | undefined
+  /** Whether a folder (a project root, a checkout, a path in one) is the scope's project: the scope itself, or a checkout that
+   * shares a repo id with it (a second clone, a worktree, a fork), by the ids the store recorded at ingest. A folder goes by the
+   * innermost checkout that holds it, so a submodule stays its own repo. */
   ours(root: string): boolean {
     if (this.scope === undefined || !root) return false
     if (root === this.scope) return true
     if (this.clones?.of !== this.scope) {
       if (!this.roots) this.buildRoots()
-      const slug = this.slugs[this.scope] ?? githubSlug(this.scope)
-      this.clones = { of: this.scope, roots: new Set(slug ? Object.keys(this.slugs).filter((r) => this.slugs[r] === slug) : []) }
+      // A scope the store never saw (a fresh clone) reads its remotes from git config; its history waits for the next ingest.
+      this.clones = { of: this.scope, ids: new Set(this.ids[this.scope] ?? repoIds(this.scope, this.ids)), memo: new Map() }
     }
-    return this.clones.roots.has(root)
+    let v = this.clones.memo.get(root)
+    if (v === undefined) {
+      const top = this.topOf(root)
+      v = top === this.scope || (!!top && (this.ids[top] ?? []).some((i) => this.clones!.ids.has(i)))
+      this.clones.memo.set(root, v)
+    }
+    return v
+  }
+  /** The innermost known checkout (or the scope) that holds a path, '' when none. A path without its drive letter matches too. */
+  topOf(path: string): string {
+    if (!this.roots) this.buildRoots()
+    const bare = (k: string) => k.replace(/^[A-Za-z]:(?=\/)/, '')
+    const p = bare(path)
+    let best = ''
+    for (const k of [...Object.keys(this.ids), ...(this.scope ? [this.scope] : [])]) if (bare(k).length > bare(best).length && (p === bare(k) || p.startsWith(`${bare(k)}/`))) best = k
+    return best
   }
   /** The project folder a node belongs to, or '' when it belongs to none (vault notes, personal rules). */
   rootOf(n: Node): string {
@@ -252,13 +268,16 @@ export class Graph {
       else if (n.kind === 'commit') this.roots.set(n.id, of(n.source))
     }
     this.known = [...new Set(this.roots.values())].filter(Boolean)
-    // Slugs come from the store's meta (written at ingest), so a second clone of a GitHub repo is found with no git.
+    // Repo ids come from the store's meta (written at ingest), so another clone or worktree is found with no git.
     try {
+      const meta = (k: string) => (this.db.prepare('SELECT value FROM meta WHERE key = ?').get(k) as { value: string } | undefined)?.value
+      const ids = meta('repo_ids')
+      // An older store kept GitHub slugs only; they are remote ids too.
+      const raw: Record<string, string[]> = ids ? JSON.parse(ids) : Object.fromEntries(Object.entries(JSON.parse(meta('slugs') ?? '{}') as Record<string, string>).map(([k, v]) => [k, [`github.com/${v}`.toLowerCase()]]))
       // Keys in the same form as project roots (real path, forward slashes): ingest wrote them as found, which on Windows
       // has backslashes and anywhere may pass through a symlink, so a clone would never match its project.
-      const raw = JSON.parse((this.db.prepare("SELECT value FROM meta WHERE key = 'slugs'").get() as { value: string } | undefined)?.value ?? '{}') as Record<string, string>
-      this.slugs = Object.fromEntries(Object.entries(raw).map(([k, v]) => [normPath(real(k)), v]))
-    } catch { /* older store: no slugs */ }
+      this.ids = Object.fromEntries(Object.entries(raw).map(([k, v]) => [normPath(real(k)), v]))
+    } catch { /* older store: no meta */ }
     // A teammate's chat belongs to the checkout ingest chose for it (checkoutOf), or to none.
     for (const n of team) this.roots.set(n.id, String(n.extra.root ?? ''))
   }
@@ -384,9 +403,9 @@ export class Graph {
   }
 
   /** Nodes named exactly in the query: PR numbers, shas, paths, note titles. Each comes with the reason. */
-  exact(q: string): { id: string; why: string }[] {
-    const out = new Map<string, string>()
-    const add = (id: string, why: string) => out.has(id) || out.set(id, why)
+  exact(q: string): { id: string; why: string; also?: string[] }[] {
+    const out = new Map<string, { why: string; also?: string[] }>()
+    const add = (id: string, why: string, also: string[] = []) => out.has(id) || out.set(id, also.length ? { why, also } : { why })
     // A bare #n ("the #1 cause", "step #2") is a PR only when the query also says PR or pull, or names the PR's repo.
     const prSaid = /\b(?:PRs?|pull)\b/i.test(q)
     const qWords = q.toLowerCase().split(/[^\w.-]+/)
@@ -405,11 +424,29 @@ export class Graph {
     for (const c of cands) {
       const p = c.replace(/^~/, '').replace(/\.+$/, '')
       if (!/[/]|\.[A-Za-z0-9]{1,6}$/.test(p) || /^\d+(\.\d+)*$/.test(p)) continue
-      const esc = p.replace(/^\//, '').replace(/[\\%_]/g, '\\$&')
-      const rows = this.db.prepare("SELECT id FROM nodes WHERE kind = 'file' AND (id LIKE ? ESCAPE '\\' OR (? NOT LIKE '%/%' AND title = ?)) ORDER BY id").all(`%/${esc}`, p, p) as any[]
-      // Files under the session's project first, so a common name (README.md) does not fill the limit with other repos.
-      const mine = (id: string) => (this.scope !== undefined && id.startsWith(`file:${this.scope}/`) ? 0 : 1)
-      for (const r of rows.sort((a, b) => mine(a.id) - mine(b.id)).slice(0, 5)) add(r.id, `path ${p}`)
+      // With a scope, a path inside one of the project's checkouts is asked by its path from that checkout's top.
+      const bare = (x: string) => x.replace(/^[A-Za-z]:(?=\/)/, '')
+      const abs = this.scope !== undefined && p.startsWith('/') ? bare(normPath(real(p))) : ''
+      const at = abs && this.topOf(abs)
+      const rel = at && this.ours(at) && abs.length > bare(at).length ? abs.slice(bare(at).length + 1) : p
+      const esc = rel.replace(/^\//, '').replace(/[\\%_]/g, '\\$&')
+      const rows = this.db.prepare("SELECT id FROM nodes WHERE kind = 'file' AND (id LIKE ? ESCAPE '\\' OR (? NOT LIKE '%/%' AND title = ?)) ORDER BY id").all(`%/${esc}`, rel, rel) as any[]
+      if (this.scope === undefined) {
+        for (const r of rows.slice(0, 5)) add(r.id, `path ${p}`)
+        continue
+      }
+      // One file of this repo is one entry across its clones and worktrees (by its path from the checkout top); a file of
+      // another repo never comes in by sharing that path. A file in no known checkout stays, after this project's.
+      const groups = new Map<string, { ids: string[]; own: boolean }>()
+      for (const { id } of rows) {
+        const top = this.topOf(id.slice(5))
+        if (top && !this.ours(top)) continue
+        const key = top ? id.slice(5 + top.length + 1) : id
+        const g = groups.get(key) ?? groups.set(key, { ids: [], own: !!top }).get(key)!
+        if (id.startsWith(`file:${this.scope}/`)) g.ids.unshift(id)
+        else g.ids.push(id)
+      }
+      for (const g of [...groups.values()].sort((a, b) => +b.own - +a.own).slice(0, 5)) add(g.ids[0]!, `path ${p}`, g.ids.slice(1))
     }
     const lq = q.toLowerCase()
     for (const n of this.ofKind('note')) {
@@ -418,7 +455,7 @@ export class Graph {
       // Kept at 5 characters: raising it to 8 or two words (0.1.7 plan) cost a gold answer and gained none on the benchmark.
       if ((t.length >= 5 && lq.includes(t)) || (base.length >= 5 && lq.includes(base))) add(n.id, `note title "${n.title}"`)
     }
-    return [...out].filter(([id]) => this.inScope(this.nodes.get(id))).map(([id, why]) => ({ id, why }))
+    return [...out].filter(([id]) => this.inScope(this.nodes.get(id))).map(([id, v]) => ({ id, ...v }))
   }
 
   /** Rows from `run(limit)` that pass `ok`, widening the limit until `want` pass, so other projects cannot fill it. */
@@ -553,7 +590,7 @@ export class Graph {
       const own = this.passages(e.id)[0]
       if (own) exactIds.push(own.pid)
       else {
-        const near = [...new Set(this.neighbours(e.id).map((x) => x.to))].filter((id) => ok(this.nodes.get(id))).sort((a, b) => (this.nodes.get(b)!.at < this.nodes.get(a)!.at ? -1 : 1)).slice(0, 60)
+        const near = [...new Set([e.id, ...(e.also ?? [])].flatMap((f) => this.neighbours(f).map((x) => x.to)))].filter((id) => ok(this.nodes.get(id))).sort((a, b) => (this.nodes.get(b)!.at < this.nodes.get(a)!.at ? -1 : 1)).slice(0, 60)
         for (const id of near) {
           const pid = bestOf(id, true)
           if (pid) byFile.push({ pid, c: cov(row(pid)), at: this.nodes.get(id)!.at })

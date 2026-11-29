@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A file's history now follows its repo. A second clone, a fork or a worktree in another folder sees the dead ends, failed tests and edits recorded in the others. A file in an unrelated repo with the same path no longer shows up. Thenwise knows two folders are one repo when they share a remote or a root commit, works this out at sync time, and keeps it after a folder is deleted. Existing stores rebuild once.
+
 ## 0.4.0
 
 - Thenwise now remembers Cursor chats. It reads the agent transcripts that Cursor's CLI and IDE agent write under `~/.cursor/projects/`, joins each chat to its folder, and keeps its prompts, replies, file reads, edits and commands.

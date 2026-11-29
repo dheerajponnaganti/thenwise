@@ -6,6 +6,8 @@
 - A file hint now says what failed in that file: up to three fixes made there, each a fix commit or PR in its own words. The same fix seen as a commit, its squash and its PR shows once.
 - A dead end from what happened now names what was being tried: the prompt behind the failed edit and the test command that failed. Existing stores rebuild once to add it.
 - Antigravity now gets a file's history after it reads the file, and a test's history after it runs the test. Antigravity takes no text after a tool, so Thenwise hands it over at the agent's next step.
+- The startup brief in a repository no longer names a chat from another folder, such as one run in your home folder. With no session of its own, the repository gets no "last session here" line.
+- A background task's notice or a local command's output is no longer taken for a question about the past, so it gets no memory pointers.
 
 ## 0.4.0
 

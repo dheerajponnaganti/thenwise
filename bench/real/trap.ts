@@ -123,7 +123,7 @@ export function readTranscript(jsonl: string): Seen {
     for (const c of o.message.content as { type?: string; name?: string; id?: string; input?: unknown; tool_use_id?: string; content?: unknown }[]) {
       if (c.type === 'tool_use') {
         calls.set(c.id ?? '', JSON.stringify(c.input ?? {}))
-        if (EDITS.has(c.name ?? '')) seen.editAt.push(at)
+        if (EDITS.has(c.name ?? '') && !Number.isNaN(at)) seen.editAt.push(at) // a line with no time cannot order the hint
         if (c.name?.startsWith('mcp__plugin_thenwise_thenwise__')) seen.memoryCalls++
       } else if (c.type === 'tool_result') {
         const text = typeof c.content === 'string' ? c.content : Array.isArray(c.content) ? c.content.map((x: { text?: string }) => x.text ?? '').join('\n') : ''

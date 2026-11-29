@@ -20,6 +20,17 @@ export function prepareClone(source: string, dir: string, commit: string, branch
   const want = git(source, 'rev-list', '--count', commit)
   const got = git(dir, 'rev-list', '--all', '--count')
   if (got !== want) throw new Error(`clone has ${got} commits, the base commit has ${want}: the future is still visible`)
+  // A real second clone has its remotes, and Thenwise knows a repo by them. Put the source's hosted remotes back, with no
+  // refs, and send any fetch from them to a folder that does not exist, so the agent cannot pull the future.
+  let remotes = ''
+  try {
+    remotes = git(source, 'config', '--get-regexp', '^remote\\..*\\.url$')
+  } catch {} // a source with no remote: git exits 1
+  for (const line of remotes.split('\n').filter(Boolean)) {
+    const m = /^remote\.(.+)\.url\s+(.+)$/.exec(line)
+    if (m && /^(?:https?:\/\/|git@|ssh:\/\/|git:\/\/)/.test(m[2]!)) git(dir, 'remote', 'add', m[1]!, m[2]!)
+  }
+  for (const host of ['https://', 'http://', 'git@', 'ssh://', 'git://']) git(dir, 'config', '--add', `url.file:///nonexistent-thenwise-eval/.insteadOf`, host)
 }
 
 const passes = (dir: string, cmd: string) => {

@@ -1,7 +1,9 @@
 // Dead-end trap runner: a task that walks into a real past dead end, run in a clone with no future (helpers in trap.ts).
 // Pass = the agent's own change (committed or not, untracked files included) avoids the trap. A trap's `probe` decides when it has one; the regex checks stay as a second column.
 // Usage: node bench/real/guard.ts --arm plain|plugin|notes --scenarios <scenarios.json[.gz]> --out <guard.jsonl> [--model sonnet] [--runs 1] [--jobs 2] [--ids td-06,td-07]
-//   [--no-clean-config]                     run under the owner's own Claude Code config (use when the login does not carry over to the empty config folder)
+//   [--no-clean-config]                     run under the owner's own Claude Code config (the login lives in the macOS keychain, which an empty
+//                                           config folder does not reach), isolated instead by flags: no user settings, hooks or plugins
+//                                           (--setting-sources project,local), no skills or commands, no CLAUDE.md files and no auto memory.
 //   [--notes-claude <file> --notes-handoff <file>]   notes arm: the files become CLAUDE.md and HANDOFF.md at the clone's top, committed before the start commit
 // Arms: plain = repo and git only; plugin = plus Thenwise over a per-run copy of the frozen store; notes = plain plus the two notes files.
 // Each run gets its own empty Claude Code config folder (CLAUDE_CONFIG_DIR) holding only the login (see makeConfigDir in trap.ts).
@@ -88,10 +90,12 @@ function prepare(g: Guard, run: number): Job & { start: string } {
 function ask(j: Job): Promise<{ answer: string; usage: Record<string, number>; turns?: number; session?: string }> {
   return new Promise(resolve => {
     const settings = JSON.stringify({ env: { CLAUDE_CODE_PLUGIN_DIRS: '' }, ...(CLEAN ? {} : { enabledPlugins: OFF_PLUGINS }) })
-    const child = spawn('claude', ['-p', '--output-format', 'json', '--model', model, '--permission-mode', 'acceptEdits', '--settings', settings, ...(arm === 'plugin' ? ['--plugin-dir', PLUGIN] : []),
+    // Under the owner's config, these keep his settings, hooks, plugins, skills and instruction files out of every arm.
+    const isolate = CLEAN ? [] : ['--setting-sources', 'project,local', '--disable-slash-commands']
+    const child = spawn('claude', ['-p', '--output-format', 'json', '--model', model, '--permission-mode', 'acceptEdits', '--settings', settings, ...isolate, ...(arm === 'plugin' ? ['--plugin-dir', PLUGIN] : []),
       '--append-system-prompt', GO, '--allowedTools', ...TOOLS, '--disallowedTools', 'WebSearch', 'WebFetch', 'Agent', ...NO_PEEKING,
       'Read(~/.memory/**)', 'Read(~/Library/Mobile Documents/**)', 'Read(~/carapace-crew/eval-ws/gate/**)', 'Read(~/carapace-crew/eval-ws/r0*/**)', `Read(${j.cfg}/**)`],
-    { cwd: j.dir, stdio: ['pipe', 'pipe', 'pipe'], env: { ...NO_CARAPACE, ...(CLEAN ? { CLAUDE_CONFIG_DIR: j.cfg } : {}), ...(arm === 'plugin' ? { THENWISE_HOME: j.store, THENWISE_SYNC: 'off' } : {}) } })
+    { cwd: j.dir, stdio: ['pipe', 'pipe', 'pipe'], env: { ...NO_CARAPACE, ...(CLEAN ? { CLAUDE_CONFIG_DIR: j.cfg } : { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', ...(arm === 'notes' ? {} : { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' }) }), ...(arm === 'plugin' ? { THENWISE_HOME: j.store, THENWISE_SYNC: 'off' } : {}) } })
     child.stdin!.end(j.g.task)
     let stdout = ''
     child.stdout!.on('data', d => (stdout += d))

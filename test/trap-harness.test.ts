@@ -23,13 +23,18 @@ function source(): { src: string; base: string; future: string } {
   return { src, base, future }
 }
 
-test('a prepared clone has no future: one branch, no tag, no origin, no later commit', () => {
+test('a prepared clone has no future: one branch, no tag, no later commit, and its hosted remote by name only', () => {
   const { src, base, future } = source()
+  git(src, 'remote', 'add', 'origin', 'https://github.com/owner/name.git')
+  git(src, 'remote', 'add', 'local', '/some/local/path')
   const dir = join(tmp(), 'clone')
   prepareClone(src, dir, base, 'dev')
   assert.equal(git(dir, 'rev-list', '--all', '--count'), '2')
   assert.equal(git(dir, 'for-each-ref', '--format=%(refname)'), 'refs/heads/dev')
-  assert.equal(git(dir, 'remote'), '')
+  // Thenwise knows the repo by its remote; a local path is no hosted remote, and nothing can be fetched.
+  assert.equal(git(dir, 'remote'), 'origin')
+  assert.equal(git(dir, 'config', '--get', 'remote.origin.url'), 'https://github.com/owner/name.git')
+  assert.throws(() => git(dir, 'fetch', '--quiet', 'origin'), /./)
   assert.throws(() => git(dir, 'cat-file', '-e', future), /./)
   assert.equal(git(dir, 'rev-parse', 'HEAD'), base)
 })

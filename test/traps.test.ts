@@ -525,6 +525,7 @@ test('a session card holds only a copy of the failed code: a fix that keeps most
     assert.ok(!edit('h1', STEPS.slice(0, 5)).includes('deny'), 'half the lines: the shape any build of the task has')
     const fix = [...STEPS.slice(0, 9), 'export const step9 = compute(9, input.rows.slice(-400))', 'export const keep = input.rows.slice(-400)', 'export const tail = keep.length > 0 ? keep : []']
     assert.ok(!edit('h4', fix).includes('deny'), 'a fix: most of the failed code kept, three lines new')
+    assert.ok(!edit('h6', [...STEPS, 'export const KEEP = input.rows.slice(-400)']).includes('deny'), 'all of the failed code and one new line: a fix, as an agent wrote one in r039')
     const held = JSON.parse(edit('h2', ["import { join } from 'node:path'", "import { compute } from './compute.ts'", ...STEPS]))
     assert.equal(held.hookSpecificOutput.permissionDecision, 'deny')
     assert.match(held.hookSpecificOutput.permissionDecisionReason, /memory_read turn:td11-u0 shows the code it wrote and the test that failed/)

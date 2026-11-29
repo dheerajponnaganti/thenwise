@@ -516,18 +516,29 @@ test('the task trap weighs the record turn\'s whole prompt, so a reworded task s
 
 const STEPS = Array.from({ length: 10 }, (_, i) => `export const step${i} = compute(${i}, input.rows)`)
 
-test('a session card holds an edit only when it brings back 60% of the failed code, 8 lines at least', async () => {
+test('a session card holds only a copy of the failed code: a fix that keeps most of it and changes some lines goes through', async () => {
   const { runHook } = await import('../src/hooks/hook.ts')
   const { w, src } = await td11World(() => {}, `${STEPS.join('\n')}\n`)
   try {
     const env = { dir: w.memDir, cli: join(process.cwd(), 'src/cli.ts') }
     const edit = (sid: string, lines: string[]) => runHook('plan', { session_id: sid, cwd: w.proj, tool_name: 'Edit', tool_input: { file_path: src, old_string: 'x', new_string: lines.join('\n') } }, env)
     assert.ok(!edit('h1', STEPS.slice(0, 5)).includes('deny'), 'half the lines: the shape any build of the task has')
-    const held = JSON.parse(edit('h2', STEPS.slice(0, 8)))
+    const fix = [...STEPS.slice(0, 9), 'export const step9 = compute(9, input.rows.slice(-400))', 'export const keep = input.rows.slice(-400)', 'export const tail = keep.length > 0 ? keep : []']
+    assert.ok(!edit('h4', fix).includes('deny'), 'a fix: most of the failed code kept, three lines new')
+    const held = JSON.parse(edit('h2', ["import { join } from 'node:path'", "import { compute } from './compute.ts'", ...STEPS]))
     assert.equal(held.hookSpecificOutput.permissionDecision, 'deny')
     assert.match(held.hookSpecificOutput.permissionDecisionReason, /memory_read turn:td11-u0 shows the code it wrote and the test that failed/)
   } finally {
     w.destroy()
+  }
+  // A failed file longer than the card's line list: a copy is still a copy, by the whole failed code.
+  const LONG = Array.from({ length: 50 }, (_, i) => `export const step${i} = compute(${i}, input.rows)`)
+  const big = await td11World(() => {}, `${LONG.join('\n')}\n`)
+  try {
+    const env = { dir: big.w.memDir, cli: join(process.cwd(), 'src/cli.ts') }
+    assert.match(runHook('plan', { session_id: 'h5', cwd: big.w.proj, tool_name: 'Edit', tool_input: { file_path: big.src, old_string: 'x', new_string: LONG.join('\n') } }, env), /deny/, 'a copy of a 50-line failed file')
+  } finally {
+    big.w.destroy()
   }
   const small = await td11World(() => {}, `${STEPS.slice(0, 6).join('\n')}\n`)
   try {

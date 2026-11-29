@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs'
 
 import { readLog } from '../core/log.ts'
 import { tokenize } from '../core/tokenize.ts'
-import { normLine } from '../ingest/traps.ts'
+import { keyLine, normLine } from '../ingest/traps.ts'
 import { normPath } from '../core/vault-index.ts'
 import { type Graph, realish } from './engine.ts'
 
@@ -121,7 +121,7 @@ export function fixRegressions(g: Graph, since = 0) {
   return out
 }
 
-export interface TrapCard { id: string; sha: string; at: string; title: string; why: string; lines: string[]; tests: string[] }
+export interface TrapCard { id: string; sha: string; at: string; title: string; why: string; lines: string[]; tests: string[]; code?: string[] } // code: a session card's whole failed code, as key lines
 /** The trap cards of one file: fixes that removed lines from it, in any checkout of its repo, newest first. A fix that never
  * landed (a commit off main or gone from git) and a record `thenwise off` hides are no card. */
 export function trapsOf(g: Graph, file: string): TrapCard[] {
@@ -149,7 +149,8 @@ export function trapsOf(g: Graph, file: string): TrapCard[] {
     const x = JSON.parse(r.extra) as { trap?: { files: Record<string, string[]>; tests: string[] }; deadEnd?: string }
     for (const [f, lines] of Object.entries(x.trap?.files ?? {})) {
       if (g.anchorOf(f) !== at || !ours(r.id, f) || laterFix(g, r.id)) continue
-      out.push({ id: r.id, sha: r.id.replace(/^turn:/, '').slice(0, 8), at: r.at.slice(0, 10), title: r.title, why: x.deadEnd ?? '', lines, tests: x.trap!.tests })
+      const code = (x.trap as { code?: Record<string, string> }).code?.[f]
+      out.push({ id: r.id, sha: r.id.replace(/^turn:/, '').slice(0, 8), at: r.at.slice(0, 10), title: r.title, why: x.deadEnd ?? '', lines, tests: x.trap!.tests, ...(code ? { code: [...new Set(code.split('\n').map(normLine).filter(keyLine))] } : {}) })
     }
   }
 

@@ -32,7 +32,7 @@ import { codexHooksTrusted } from '../ingest/codex.ts'
 import { antigravitySources } from '../ingest/antigravity.ts'
 import { codexSources } from '../ingest/codex.ts'
 import { cursorSources, recordCursorRun } from '../ingest/cursor.ts'
-import { FIX_SUBJECT, FIXES_ISSUE, normLine } from '../ingest/traps.ts'
+import { FIX_SUBJECT, FIXES_ISSUE, normLine, keyLine } from '../ingest/traps.ts'
 import type { TrapCard } from '../query/repeats.ts'
 import { copilotSources } from '../ingest/copilot.ts'
 
@@ -480,9 +480,16 @@ function trapCheck(env: HookEnv, input: Record<string, any>, file: string, added
   for (const c of cards ?? []) {
     const turn = c.id.startsWith('turn:')
     const back = c.lines.filter((l) => want.has(normLine(l)))
-    // A session card's first lines are what any build of the task writes: it holds only an edit that brings most of the
-    // failed code back.
-    const hit = turn ? (back.length >= Math.max(8, Math.ceil(0.6 * c.lines.length)) ? back[0] : undefined) : back[0]
+    // A session card holds only a copy of the failed code. A real fix keeps most of it too (73 to 96% in the r039 traps) but
+    // changes and adds lines (3 to 35); an own build keeps a quarter. A changed build goes through, and the stop reminder
+    // still asks for the failed test.
+    // Against the whole failed code when the card keeps it: its line list stops at 40.
+    const ref = c.code?.length ? c.code : c.lines.map(normLine)
+    const card = new Set(ref)
+    const kept = ref.filter((l) => want.has(l)).length
+    const added = [...want].filter((l) => keyLine(l) && !card.has(l)).length
+    const copy = kept >= Math.max(8, Math.ceil(0.98 * ref.length)) && added <= 2
+    const hit = turn ? (copy ? back[0] : undefined) : back[0]
     if (!hit) continue
     const mark = join(state, `${sid}.trap-${c.sha}`.replace(/[^\w.-]/g, '_'))
     if (existsSync(mark)) {

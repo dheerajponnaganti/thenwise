@@ -8,6 +8,7 @@ import { normPath } from "../core/vault-index.js";
 import { discoverProjects } from "../setup/projects.js";
 import { ANTIGRAVITY_ENTRYPOINT } from "./antigravity.js";
 import { CODEX_ENTRYPOINT } from "./codex.js";
+import { CURSOR_ENTRYPOINT } from "./cursor.js";
 import { COPILOT_ENTRYPOINT } from "./copilot.js";
 export const CONFIG_VERSION = 1;
 // A string is a leaf type; an object is a nested table. Unknown keys are warned, wrong types are errors.
@@ -158,7 +159,7 @@ export function loadConfigSafe(home = homedir()) {
         vault: user.vault ? { place: 'central', layout: 'shared', commit: false, ...user.vault, path: expand(user.vault.path ?? '') } : null,
         backup: { kind: 'none', push: false, ...user.backup, folders: list(user.backup?.folders, []) },
         scope: user.scope ?? 'project',
-        includeEntrypoints: ing.include_entrypoints ?? ['cli', 'claude-vscode', 'claude-desktop', 'sdk-cli', 'sdk-ts', '', COPILOT_ENTRYPOINT, CODEX_ENTRYPOINT, ANTIGRAVITY_ENTRYPOINT],
+        includeEntrypoints: ing.include_entrypoints ?? ['cli', 'claude-vscode', 'claude-desktop', 'sdk-cli', 'sdk-ts', '', COPILOT_ENTRYPOINT, CODEX_ENTRYPOINT, ANTIGRAVITY_ENTRYPOINT, CURSOR_ENTRYPOINT],
         ingestExcludeProjects: ing.exclude_projects ?? [],
         ingestExcludeMarkers: ing.exclude_markers ?? ['[no-memory]'],
         ghTimeoutMs: (ing.gh_timeout_s ?? 60) * 1000,

@@ -7,6 +7,7 @@ import { errFields, logger } from "../core/log.js";
 import { normPath } from "../core/vault-index.js";
 import { antigravitySources } from "../ingest/antigravity.js";
 import { codexSources } from "../ingest/codex.js";
+import { cursorSources } from "../ingest/cursor.js";
 import { copilotSources } from "../ingest/copilot.js";
 function headCwd(file) {
     try {
@@ -79,7 +80,7 @@ function scanProjects(claudeDir, sample) {
             return [];
         }
     };
-    for (const c of [copilotSources, codexSources, antigravitySources].flatMap(sources)) {
+    for (const c of [copilotSources, codexSources, antigravitySources, cursorSources].flatMap(sources)) {
         if (/^([a-zA-Z]:)?[\\/]?$/.test(c.cwd))
             continue;
         const name = c.rel.split('/')[0];

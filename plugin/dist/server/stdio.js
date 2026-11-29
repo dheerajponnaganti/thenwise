@@ -10,6 +10,7 @@ import { errFields, errorCode, logger, queryFields, redact } from "../core/log.j
 import { isOff, loadConfigSafe, offCheck } from "../ingest/config.js";
 import { copilotSessionCwd } from "../ingest/copilot.js";
 import { handoffBlock, ownChat } from "../hooks/handoff.js";
+import { startSync } from "../hooks/hook.js";
 import { incompleteNote, percent, readProgress, running } from "../core/progress.js";
 import { addNews, forHost, heldHandoff, setClient } from "../core/notices.js";
 import { codexHooksTrusted } from "../ingest/codex.js";
@@ -104,9 +105,12 @@ function launchFolder() {
     const script = process.argv[1];
     return script && process.env.PWD && dirname(dirname(realpathSync(script))) === realpathSync(here) ? process.env.PWD : here;
 }
+/** A folder from the environment, unless it is a variable the tool never filled in: the Cursor CLI passes `${workspaceFolder}`
+ * through as it is written, which would scope every answer to a folder that does not exist. */
+export const filled = (v) => (v && !v.includes('${') ? v : undefined);
 export function createServer(dbPath, fixedProject) {
     // Read at each open: Copilot may start this server before it writes the session's workspace file.
-    const here = () => fixedProject ?? process.env.THENWISE_PROJECT ?? process.env.CLAUDE_PROJECT_DIR ?? (root || copilotSessionCwd(homedir()) || launchFolder());
+    const here = () => fixedProject ?? filled(process.env.THENWISE_PROJECT) ?? filled(process.env.CLAUDE_PROJECT_DIR) ?? (root || copilotSessionCwd(homedir()) || launchFolder());
     // A client that offers MCP roots says which folder it works in. Antigravity does, and starts plugin servers in the plugin folder.
     let root = '';
     let askRoots = false;
@@ -285,6 +289,16 @@ export function createServer(dbPath, fixedProject) {
             setClient(String(p.clientInfo?.name ?? ''));
             askRoots = !!p.capabilities?.roots;
             log.info('start', { v: version() });
+            // A tool whose hooks are off or missing (Cursor with third-party plugins off, a plain MCP setup) still gets its chats
+            // saved: the server starts the same background sync a session start does. One runs at a time; THENWISE_SYNC=off stops it.
+            if (process.argv[1]) {
+                try {
+                    startSync({ dir: resolveDataDir(), cli: process.argv[1] });
+                }
+                catch (e) {
+                    log.warn('sync_start_failed', errFields(e)); // memory answers from the store as it is
+                }
+            }
             const asked = typeof p.protocolVersion === 'string' ? p.protocolVersion : '';
             return ok(m.id, { protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0], capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'thenwise', version: version() }, instructions: INSTRUCTIONS });
         }

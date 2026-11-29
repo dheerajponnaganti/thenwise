@@ -9,6 +9,7 @@ import { ago } from "../core/time.js";
 import { globMatch, isOff } from "../ingest/config.js";
 import { antigravityConverter, antigravitySources } from "../ingest/antigravity.js";
 import { codexConverter, codexSources } from "../ingest/codex.js";
+import { cursorConverter, cursorSources } from "../ingest/cursor.js";
 import { copilotConverter, copilotSources, projectKey } from "../ingest/copilot.js";
 import { markedAnswers, markedDeadEnd, markedQuestions, questionId, structural } from "../ingest/deadend.js";
 import { trigramSim } from "../capture/similar.js";
@@ -27,6 +28,7 @@ const OTHERS = [
     { tool: 'Copilot', sources: copilotSources, convert: copilotConverter },
     { tool: 'Codex', sources: codexSources, convert: codexConverter },
     { tool: 'Antigravity', sources: antigravitySources, convert: antigravityConverter },
+    { tool: 'Cursor', sources: cursorSources, convert: cursorConverter },
 ];
 /** The checkouts of the repo a folder is in: the main one and its worktrees, read from .git/worktrees without running git. */
 export function checkouts(cwd) {
@@ -150,7 +152,7 @@ export function readLive(cfg, chat, whole = WHOLE) {
     if (cfg.excludeProjects.some((g) => globMatch(g, key)) || isForgotten(tombs, chat.rel, chat.cwd))
         return null;
     const { lines, partial, tailFrom } = liveLines(chat.path, whole);
-    const convert = OTHERS.find((o) => o.tool === chat.tool)?.convert(chat.id, chat.cwd ?? '');
+    const convert = OTHERS.find((o) => o.tool === chat.tool)?.convert(chat.id, chat.cwd ?? '', cfg.memDir);
     const s = parseSession(convert ? lines.flatMap(convert) : lines, chat.id, cfg.home);
     // A long chat's middle is not read: a call from its start whose result sits there is no step the chat stopped in.
     if (partial && s.openCall && Date.parse(s.openCall.at) < firstTime(lines.slice(tailFrom)))

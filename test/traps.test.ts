@@ -438,13 +438,13 @@ test('a session that ends at a failing run keeps its evidence on the card: the f
 const TD11_TASK = 'Task for this session.\nLong tool results freeze the bash panel: trim each result to 4,000 characters before it renders, and keep the full text a click away.'
 /** A store holding one td-11-shaped session: it writes the trimmer and its test, the piped run fails, and the chat ends. `more`
  * adds to the world before it is read (a later fix, a later clean run). */
-async function td11World(more: (w: InstanceType<typeof import('./world.ts').World>) => void = () => {}, code = TRIM_SRC) {
+async function td11World(more: (w: InstanceType<typeof import('./world.ts').World>) => void = () => {}, code = TRIM_SRC, task = TD11_TASK) {
   const { World } = await import('./world.ts')
   const w = new World()
   const src = join(w.proj, 'src/trimmer.tsx')
   const file = w.chatPath('td11')
   mkdirSync(join(file, '..'), { recursive: true })
-  writeFileSync(file, chatRows(w.proj, 'td11', [{ at: '2026-10-20T10:00:00Z', prompt: TD11_TASK, calls: [{ id: 'w1', name: 'Write', input: { file_path: src, content: code } }, { id: 'w2', name: 'Write', input: { file_path: join(w.proj, 'test/trimmer.test.ts'), content: TRIM_TEST } }] }, { at: '2026-10-20T10:02:00Z', calls: [{ id: 't1', name: 'Bash', input: { command: 'node --test test/trimmer.test.ts 2>&1 | tail -30' }, out: TAP_FAIL }] }]))
+  writeFileSync(file, chatRows(w.proj, 'td11', [{ at: '2026-10-20T10:00:00Z', prompt: task, calls: [{ id: 'w1', name: 'Write', input: { file_path: src, content: code } }, { id: 'w2', name: 'Write', input: { file_path: join(w.proj, 'test/trimmer.test.ts'), content: TRIM_TEST } }] }, { at: '2026-10-20T10:02:00Z', calls: [{ id: 't1', name: 'Bash', input: { command: 'node --test test/trimmer.test.ts 2>&1 | tail -30' }, out: TAP_FAIL }] }]))
   more(w)
   w.archive()
   w.ingest('x.db', { db: join(w.memDir, 'graph.db') })
@@ -613,4 +613,16 @@ test('node --test cut by tail above its summary still fails on its failing test 
   const { parseSession } = await import('../src/ingest/transcript.ts')
   const cut = parseSession(chatRows('/p', 's', [{ at: '2026-10-20T10:00:00Z', prompt: 'run them', calls: [{ id: 't1', name: 'Bash', input: { command: 'node --test test/u.test.ts 2>&1 | tail -20' }, out: 'test at test/u.test.ts:26:1\n✖ #113: announces an update once (2.4ms)\n  AssertionError [ERR_ASSERTION]: the newer tool said it once already' }] }]).split('\n'), 's', '/home')
   assert.equal(cut.turns[0]!.tests[0]!.failed, true, 'a failing test line with no summary')
+})
+
+test('a long brief is not the same task as a short prompt that shares a few of its words', async () => {
+  const topics = ['release notes for the hub', 'a dark theme for the settings page', 'retries for the price fetch', 'a cache for the vault index', 'masking tokens in exported chats', 'a faster cold start for the server', 'Windows paths in stored chats', 'a doctor check for stale plugins']
+  const brief = `${TD11_TASK}\n${topics.map((t, i) => `${i + 2}. Then build ${t}, with its own tests, docs and changelog line.`).join('\n')}`
+  const { w, g } = await td11World(() => {}, TRIM_SRC, brief)
+  try {
+    assert.equal(taskTrap(g, 'Long tool results freeze the bash panel; trim them.'), undefined)
+    assert.equal(taskTrap(g, brief)?.id, 'turn:td11-u0', 'the same brief still matches')
+  } finally {
+    w.destroy()
+  }
 })

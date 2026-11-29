@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `memory_read` of a failed session now starts with what failed: the test command, what the run printed, the test's source, the failed code, and whether it was fixed later. A session failure that a later fix commit on the same file, or a later clean run of the same test, put right says so and no longer warns.
-- The task warning now matches a past task by its whole prompt, not only the first line, so the same task in other words still hears of it.
+- The task warning now matches a past task by its whole prompt, not only the first line, so the same task in other words still hears of it. The match goes both ways: the new task must also hold most of the past prompt's own words, so a long brief no longer matches every short task that shares a few of its words.
 - `thenwise repeats` now also counts what the trap hooks did, from the log: held edits and their overrides, stop reminders and task warnings, with what each named most.
 - The task warning now gives the cause first, never repeats the task, and keeps up to 400 characters. It tells the agent to read the record, recreate the test that failed first, and that the old approach may be right where its cause is gone. Memory pointers in the same reply no longer name the same record again.
 - A failed session's card now holds an edit only when the edit brings back at least 60% of the failed code's lines, and 8 at least: the first lines of any build of a task look alike. A held edit from a fix commit says `git show <sha>` shows what replaced it.

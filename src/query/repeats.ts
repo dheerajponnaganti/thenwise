@@ -192,11 +192,19 @@ export function trapsReport(cards: TrapCard[], file: string): string {
 }
 
 const STRUCTURAL = new Set(['undone', 'failed-test', 'marked', 'revert', 'closed-pr'])
-/** Share of a task's word weight a record must hold to count as the same task. In r038 the record of the same task held 0.44
- * to 0.78, an unrelated one 0.07 to 0.19. */
+/** Share of a task's word weight a record must hold to count as the same task, and of the record's own ask the task must
+ * hold. On r039's reworded tasks the record held 0.53 to 0.65 and its ask 0.71 to 0.75; on r038's decoys at most 0.27 and
+ * 0.20; on 200 real first prompts the false matches' asks at most 0.26. */
 const TASK_COVER = 0.3
 // Each weighed word costs an index read; a long prompt (Copilot sends it whole) keeps only its rarest words.
 const TASK_WORDS = 40
+/** Share of a record's own ask (a turn's prompt, a fix's subject) that the task's words hold, by word weight. */
+function askedCover(g: Graph, asked: string, want: Set<string>): number {
+  const words = [...new Set(tokenize(asked).filter((t) => t.length >= 4))]
+  const total = words.reduce((a, t) => a + g.wordIdf(t), 0)
+  return total ? words.filter((t) => want.has(t)).reduce((a, t) => a + g.wordIdf(t), 0) / total : 0
+}
+
 /** At the start of a task: the one record of this project's past failures that shares the most words with the task, when it
  * shares at least three. A failed edit, a test that failed after an edit, or a fix that removed an approach; never a guess. */
 export function taskTrap(g: Graph, prompt: string): { id: string; at: string; text: string; session: string } | undefined {
@@ -228,7 +236,8 @@ export function taskTrap(g: Graph, prompt: string): { id: string; at: string; te
     const have = new Set(tokenize(`${r.title} ${asked} ${text} ${files.join(' ')}`))
     const shared = [...want].filter((t) => have.has(t))
     const score = total ? shared.reduce((a, t) => a + weight[t]!, 0) / total : 0
-    if (shared.length >= 3 && score >= TASK_COVER) found.push({ id: r.id, at: r.at.slice(0, 10), text: text.replace(/\s+/g, ' ').slice(0, 400), session: r.source, score })
+    // Both ways: a long brief holds the words of many tasks, so the task must also hold most of the record's own ask.
+    if (shared.length >= 3 && score >= TASK_COVER && askedCover(g, r.kind === 'turn' ? asked : r.title, want) >= TASK_COVER) found.push({ id: r.id, at: r.at.slice(0, 10), text: text.replace(/\s+/g, ' ').slice(0, 400), session: r.source, score })
   }
   // The best match whose failure is still open: a session card fixed later warns no more.
   const best = found.sort((a, b) => b.score - a.score || (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).find((f) => !f.id.startsWith('turn:') || !laterFix(g, f.id))

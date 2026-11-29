@@ -400,7 +400,7 @@ function fullBuild(cfg: Config, opts: IngestOptions, dbPath: string): IngestResu
     }
     const main = mainShas(repo)
     const recs = parseLog(raw, repo, opts.until, main ?? undefined)
-    addTraps(recs, (shas) => gitOut(repo, TRAP_LOG, `${shas.join('\n')}\n`))
+    if (!addTraps(recs, (shas) => gitOut(repo, TRAP_LOG, `${shas.join('\n')}\n`))) warnings.push(`git log -p for trap cards failed in ${repo}`)
     for (const c of recs) {
       const sha = c.node.extra.sha as string
       if (commits.has(sha)) continue

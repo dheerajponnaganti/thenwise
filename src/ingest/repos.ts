@@ -145,7 +145,8 @@ export function repoIdsOf(repos: string[], cwds: string[], old: Record<string, s
     const top = checkoutTop(d)
     const root = top && repoRoot(top)
     const v = root ? repoIds(root) : []
-    if (v.length) for (const k of new Set([top, root as string].map((x) => normPath(real(x))))) out[k] = v
+    // No ids (git failed or timed out): the ids recorded before stand, so the checkout keeps its repo.
+    if (root) for (const k of new Set([top, root].map((x) => normPath(real(x))))) if (v.length || old[k]) out[k] = v.length ? v : old[k]!
   }
 
   return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : 1)))

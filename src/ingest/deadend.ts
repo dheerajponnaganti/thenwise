@@ -60,18 +60,21 @@ export function structural(turns: { id: string; prompt?: string; changes?: { fil
   // What was being tried: the prompt of the turn that made the edit, so the line names the approach, not only the file.
   const asked = new Map(turns.map((t) => [t.id, (t.prompt ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)]))
   const forWhat = (turn: string | undefined) => (turn && asked.get(turn) ? ` for "${asked.get(turn)}"` : '')
-  let editTurn: string | undefined // the turn that made the edit before a failed run
+  let editTurn: string | undefined // the turn that made the last edit
+  let failedTurn: string | undefined // the turn that made the edit before a failed run
   let failedCmd = ''
   let failedErr = '' // the failed run's first error line: why it failed
   const seen = new Map<string, { hash: string; turn: string; added?: string[] }[]>() // file -> earlier old texts
-  let editAdded: string[] | undefined // what the edit before a failed run brought in
+  let editAdded: string[] | undefined // what the last edit brought in
+  let failedAdded: string[] | undefined // what the edit before a failed run brought in
   let lastEdited: string | undefined
   let failedAfter: string | undefined // the file edited before a failed run
   for (const t of turns) {
     const events = [...(t.changes ?? []).map((c) => ({ at: c.at, c })), ...(t.tests ?? []).map((x) => ({ at: x.at, x }))].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
     for (const e of events) {
       if ('x' in e) {
-        if (e.x!.failed && lastEdited) (failedAfter = lastEdited), (failedCmd = (e.x!.cmd ?? '').slice(0, 60)), (failedErr = e.x!.error ?? '')
+        // Copied now: a later edit to the same file must not take the failed run's edit and turn.
+        if (e.x!.failed && lastEdited) (failedAfter = lastEdited), (failedCmd = e.x!.cmd ?? ''), (failedErr = e.x!.error ?? ''), (failedTurn = editTurn), (failedAdded = editAdded)
         else if (!e.x!.failed) failedAfter = undefined
         continue
       }
@@ -80,7 +83,8 @@ export function structural(turns: { id: string; prompt?: string; changes?: { fil
       const back = c.newHash ? before.find((b) => b.hash === c.newHash && b.turn !== t.id) : undefined
       if (back && !out.has(t.id)) out.set(t.id, { text: `undone edit to ${alias(c.file)}${forWhat(back.turn)} (made in turn ${short(back.turn)}, put back in turn ${short(t.id)})`, kind: 'undone', file: c.file, ...(back.added?.length ? { lines: back.added } : {}) })
       if (c.oldHash) seen.set(c.file, [...before, { hash: c.oldHash, turn: t.id, added: c.added }])
-      if (failedAfter && c.file !== failedAfter && !out.has(t.id)) out.set(t.id, { text: `tests failed${failedCmd ? ` (${failedCmd}${failedErr ? `: ${failedErr}` : ''})` : ''} after editing ${alias(failedAfter)}${forWhat(editTurn)}; moved on to ${alias(c.file)}`, kind: 'failed-test', file: failedAfter, ...(editAdded?.length ? { lines: editAdded } : {}), ...(failedCmd ? { cmd: failedCmd } : {}) })
+      // The text cuts the command to 60 characters; `cmd` keeps it whole, since the stop hook asks the agent to run it.
+      if (failedAfter && c.file !== failedAfter && !out.has(t.id)) out.set(t.id, { text: `tests failed${failedCmd ? ` (${failedCmd.slice(0, 60)}${failedErr ? `: ${failedErr}` : ''})` : ''} after editing ${alias(failedAfter)}${forWhat(failedTurn)}; moved on to ${alias(c.file)}`, kind: 'failed-test', file: failedAfter, ...(failedAdded?.length ? { lines: failedAdded } : {}), ...(failedCmd ? { cmd: failedCmd } : {}) })
       if (failedAfter && c.file !== failedAfter) failedAfter = undefined
       lastEdited = c.file
       editTurn = t.id

@@ -226,3 +226,46 @@ test('the task trap weighs at most the 40 rarest words of a long prompt', () => 
   taskTrap(g, Array.from({ length: 120 }, (_, i) => `word${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}`).join(' '))
   assert.ok(weighed <= 40, `${weighed} words weighed`)
 })
+
+test('a fix is a fix by its body only in the first paragraph after the subject', () => {
+  assert.equal(isFix('Add a store cache', 'Add a store cache\n\nKeeps reads fast.\n\nThe old reader could not keep up on large stores.'), false, 'a story further down makes no fix')
+  assert.equal(isFix('Guard: writing a secret file is not reading it (#52)', 'Guard: writing a secret file is not reading it\n\ncat > .env was held as a read, so a script could not run.'), true, 'the opening says what was wrong')
+})
+
+test('trap lines leave out boilerplate: imports, re-exports, bare returns, lone brackets and catch lines', async () => {
+  const { addedLines } = await import('../src/ingest/transcript.ts')
+  const added = addedLines('', ["import { readFileSync } from 'node:fs'", "export { held } from './guard.ts'", '    return undefined', '} catch (error) {', '})', 'export const held = (cmd: string) => reads(cmd)'].join('\n'))
+  assert.deepEqual(added, ['export const held = (cmd: string) => reads(cmd)'])
+})
+
+test('a Write over a file keeps only the lines the file did not have', async () => {
+  const { parseSession } = await import('../src/ingest/transcript.ts')
+  const base = { cwd: '/p', sessionId: 's', entrypoint: 'cli' }
+  const rows = [
+    { type: 'user', uuid: 'u0', timestamp: '2026-10-20T10:00:00Z', ...base, message: { role: 'user', content: 'rewrite the guard' } },
+    { type: 'assistant', uuid: 'a0', timestamp: '2026-10-20T10:01:00Z', ...base, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'w1', name: 'Write', input: { file_path: '/p/src/guard.ts', content: 'export const kept = (cmd: string) => cmd.trim()\nexport const held = (cmd: string) => reads(cmd)\n' } }] } },
+    { type: 'user', uuid: 'r0', timestamp: '2026-10-20T10:02:00Z', ...base, toolUseResult: { type: 'update', filePath: '/p/src/guard.ts', originalFile: 'export const kept = (cmd: string) => cmd.trim()\n' }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'w1', content: 'ok' }] } },
+  ]
+  const s = parseSession(rows.map((r) => JSON.stringify(r)), 's', '/home')
+  assert.deepEqual(s.turns[0]!.changes[0]!.added, ['export const held = (cmd: string) => reads(cmd)'])
+})
+
+test('the trap diff reads on past an added line that starts with ++', () => {
+  const recs = [{ node: { title: 'fix: drop the sql guard', text: '', extra: { sha: 'a1' } }, files: ['src/q.sql'] }] as any
+  const diff = '\x1ea1\ndiff --git a/src/q.sql b/src/q.sql\n--- a/src/q.sql\n+++ b/src/q.sql\n@@ -1,1 +1,1 @@\n+++ counter = counter + 1\n-DELETE FROM guard WHERE held = 1\n'
+  addTraps(recs, () => diff)
+  assert.deepEqual(recs[0].node.extra.trap.files['src/q.sql'], ['DELETE FROM guard WHERE held = 1'])
+})
+
+test('trap diffs go to git 200 commits at a time, and a failed git call is reported', () => {
+  const recs = Array.from({ length: 450 }, (_, i) => ({ node: { title: `fix: case ${i}`, text: '', extra: { sha: `s${i}` } }, files: [] })) as any
+  const sizes: number[] = []
+  assert.equal(addTraps(recs, (shas) => (sizes.push(shas.length), '')), true)
+  assert.deepEqual(sizes, [200, 200, 50])
+  assert.equal(addTraps(recs, () => null), false)
+})
+
+test('a failed run names its failing line, not a passing one', async () => {
+  const { errorLine } = await import('../src/ingest/transcript.ts')
+  assert.equal(errorLine('✔ keeps the expected order (2ms)\nok 1 - expected value\n✖ adds two numbers (3ms)'), '✖ adds two numbers (3ms)')
+})

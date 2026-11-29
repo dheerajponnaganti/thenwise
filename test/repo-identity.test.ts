@@ -154,3 +154,17 @@ test('a file of another known repo, named by its absolute path, still has its hi
     w.destroy()
   }
 })
+
+test('a checkout whose git fails keeps the repo ids recorded before', async () => {
+  const { repoIdsOf } = await import('../src/ingest/repos.ts')
+  const { realpathSync } = await import('node:fs')
+  const w = new World()
+  try {
+    const dir = join(w.home, 'broken')
+    mkdirSync(join(dir, '.git'), { recursive: true }) // a .git folder git cannot read
+    const key = realpathSync(dir).replace(/\\/g, '/')
+    assert.deepEqual(repoIdsOf([dir], [], { [key]: ['example.test/o/broken'] }), { [key]: ['example.test/o/broken'] })
+  } finally {
+    w.destroy()
+  }
+})

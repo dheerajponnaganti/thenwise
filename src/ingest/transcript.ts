@@ -1,6 +1,6 @@
 // Parse one (already masked) Claude Code transcript into sessions, turns, compaction summaries and tool facts.
 
-import { normLine } from './traps.ts'
+import { keyLine, normLine } from './traps.ts'
 import { createHash } from 'node:crypto'
 import { commandParts, isTestRun } from '../core/testrun.ts'
 import { posix } from 'node:path'
@@ -11,10 +11,11 @@ import { normPath } from '../core/vault-index.ts'
 
 /** The first line of a failed run that says what went wrong, for a dead end's text: an assertion, an error or a failing test. */
 export function errorLine(out: string): string | undefined {
-  const lines = out.split('\n').map((l) => l.trim()).filter((l) => l && /[A-Za-z]{3}/.test(l) && !/^at\s/.test(l))
+  // A passing line (✔, TAP's "ok ", Jest's PASS) can name an assertion too, but it is not what failed.
+  const lines = out.split('\n').map((l) => l.trim()).filter((l) => l && /[A-Za-z]{3}/.test(l) && !/^at\s/.test(l) && !/^(?:✔|ok\s|PASS\b)/.test(l))
   // A line that says what went wrong beats a count ("1 failing", "# fail 1"), which names nothing.
   const count = (l: string) => /^(?:[✖✗#]\s*)?(?:fail(?:ed|ing|s)?\s*\d+|\d+\s+(?:failing|failed|tests? failed))\b/i.test(l)
-  const hit = lines.find((l) => /\b(?:AssertionError|expected|FAIL:|Error:)/.test(l) && !count(l)) ?? lines.find((l) => /\b(?:AssertionError|Error|expected|assert|FAIL(?:ED)?|failing|not ok|✖)\b/i.test(l))
+  const hit = lines.find((l) => /\b(?:AssertionError|expected|FAIL:|Error:)/.test(l) && !count(l)) ?? lines.find((l) => /\b(?:AssertionError|Error|expected|assert|FAIL(?:ED)?|failing|not ok)\b|✖/i.test(l))
 
   return hit ? hit.replace(/\s+/g, ' ').slice(0, 160) : undefined
 }
@@ -24,7 +25,7 @@ export function errorLine(out: string): string | undefined {
 export function addedLines(before: unknown, after: unknown): string[] {
   if (typeof after !== 'string') return []
   const old = new Set(typeof before === 'string' ? before.split('\n').map(normLine) : [])
-  return [...new Set(after.split('\n').map(normLine))].filter((l) => l.length >= 12 && /[A-Za-z]{3}/.test(l) && !/^(\/\/|#|\*|\/\*)/.test(l) && !old.has(l)).slice(0, 6)
+  return [...new Set(after.split('\n').map(normLine))].filter((l) => keyLine(l) && !old.has(l)).slice(0, 6)
 }
 
 export interface Turn {
@@ -288,7 +289,7 @@ export function parseSession(text: string | Iterable<string>, id: string, home: 
   let pastCut = false
   const run: CostRun = { base: { input: 0, cached: 0, output: 0 }, last: undefined, start: undefined }
   // `cmd` is a test run the call makes, whatever else it does: `npm test && git commit` is a commit and a test run.
-  const pending = new Map<string, { turn: Turn; kind: 'commit' | 'pr' | 'agent' | 'test' | 'edit'; at?: string; cmd?: string; msg?: Turn['commitMsgs'][number]; pr?: boolean; proof?: ('commit' | 'pr')[][]; file?: string; changes?: Turn['changes'] }>()
+  const pending = new Map<string, { turn: Turn; kind: 'commit' | 'pr' | 'agent' | 'test' | 'edit'; at?: string; cmd?: string; msg?: Turn['commitMsgs'][number]; pr?: boolean; proof?: ('commit' | 'pr')[][]; file?: string; changes?: Turn['changes']; written?: string }>()
   // Edit calls per turn and file still standing: a failed call (denied, or its text not found) changed nothing.
   const editCalls = new Map<Turn, Map<string, number>>()
   const open = new Map<string, { turn: Turn; name: string; detail: string; at: string }>() // tool calls with no result yet
@@ -339,7 +340,12 @@ export function parseSession(text: string | Iterable<string>, id: string, home: 
               const e = pending.get(id)
               if (e?.kind !== 'edit') break
               pending.delete(id)
-              if (b.is_error !== true) continue
+              if (b.is_error !== true) {
+                // A Write over a file: the result holds the file before it, so lines it already had are not what it brought in.
+                const r = d.toolUseResult
+                if (typeof e.written === 'string' && typeof r?.originalFile === 'string' && typeof r.filePath === 'string' && normalizePath(r.filePath, home, s.cwd || '/') === e.file) for (const c of e.changes!) c.added = addedLines(r.originalFile, e.written)
+                continue
+              }
               const n = (editCalls.get(e.turn)?.get(e.file!) ?? 1) - 1
               editCalls.get(e.turn)?.set(e.file!, n)
               if (n <= 0) e.turn.edits.delete(e.file!)
@@ -402,7 +408,7 @@ export function parseSession(text: string | Iterable<string>, id: string, home: 
           if (turn && edit && typeof b.id === 'string') {
             const calls = editCalls.get(turn) ?? editCalls.set(turn, new Map()).get(turn)!
             calls.set(p, (calls.get(p) ?? 0) + 1)
-            pending.set(b.id, { turn, kind: 'edit', file: p, changes: made })
+            pending.set(b.id, { turn, kind: 'edit', file: p, changes: made, ...(b.name === 'Write' && typeof inp.content === 'string' ? { written: inp.content } : {}) })
           }
         }
         if (turn && AGENT_TOOLS.test(b.name)) pending.set(b.id, { turn, kind: 'agent' })

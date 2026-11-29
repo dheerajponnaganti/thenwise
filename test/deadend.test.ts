@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { test } from 'node:test'
 
 import { runHook, trimTrace } from '../src/hooks/hook.ts'
-import { commitDeadEnd, deadEnd } from '../src/ingest/deadend.ts'
+import { commitDeadEnd, deadEnd, structural } from '../src/ingest/deadend.ts'
 import { tempDir, writeGraph } from './mcp-fixture.ts'
 
 test('dead end detector flags a dropped approach in prose', () => {
@@ -113,4 +113,16 @@ test('the file hint says what failed here: a fix commit or PR gives its reason, 
   assert.equal(lines.length, 1, h)
   assert.match(lines[0]!, /fixed here: writing a secret file is not reading it\. cat > \.env <<EOF was held as a read/)
   assert.ok(!h.includes('Add a guard option'), 'a commit that fixed nothing is no line')
+})
+
+test('a failed test dead end keeps its whole command, and the edit and turn the failed run followed', () => {
+  const cmd = 'node --import ./test/isolate.mjs --test test/a-very-long-test-file-name.test.ts test/another.test.ts'
+  const d = structural([
+    { id: 't1', prompt: 'try a cache', changes: [{ file: '/p/src/a.ts', oldHash: 'h0', newHash: 'h1', at: '1', added: ['const cache = new Map()'] }], tests: [{ at: '2', failed: true, cmd }] },
+    { id: 't2', prompt: 'tweak it', changes: [{ file: '/p/src/a.ts', oldHash: 'h1', newHash: 'h2', at: '3', added: ['const cache = new WeakMap()'] }, { file: '/p/src/b.ts', oldHash: 'h3', newHash: 'h4', at: '4' }] },
+  ]).get('t2')!
+  assert.equal(d.cmd, cmd, 'the stop hook runs the whole command')
+  assert.ok(d.text.includes(cmd.slice(0, 60)) && !d.text.includes(cmd), d.text)
+  assert.deepEqual(d.lines, ['const cache = new Map()'], 'the lines of the edit the run failed after')
+  assert.match(d.text, /for "try a cache"/)
 })

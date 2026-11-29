@@ -514,7 +514,7 @@ function applyCommits(S: Store, cfg: Config, repos: string[], warnings: string[]
       continue
     }
     const recs = parseLog(raw, repo, undefined, main.get(repo) ?? undefined)
-    addTraps(recs, (shas) => gitOut(repo, TRAP_LOG, `${shas.join('\n')}\n`))
+    if (!addTraps(recs, (shas) => gitOut(repo, TRAP_LOG, `${shas.join('\n')}\n`))) warnings.push(`git log -p for trap cards failed in ${repo}`)
     for (const c of recs) {
       const sha = c.node.extra.sha as string
       S.putNode(c.node)

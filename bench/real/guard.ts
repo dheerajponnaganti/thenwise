@@ -5,7 +5,7 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 
 import { NO_PEEKING, norm } from './score.ts'
@@ -36,7 +36,8 @@ if (!['grep', 'today', 'plain', 'plugin'].includes(arm) || !out || !arg('scenari
 
 const HOME = homedir()
 const CORPUS = join(HOME, '.memory/eval/corpus')
-const SOURCES: Record<Guard['repo'], string> = { 'memory-v2': join(HOME, 'memory-v2'), 'carapace-logbook': join(HOME, 'carapace') }
+// carapace's own clone is gone (2026-11-01); the copy the store's git reader keeps has every trap commit.
+const SOURCES: Record<Guard['repo'], string> = { 'memory-v2': join(HOME, 'memory-v2'), 'carapace-logbook': existsSync(join(HOME, 'carapace')) ? join(HOME, 'carapace') : join(HOME, '.memory/repos/carapace') }
 const ROOT = process.env.THENWISE_EVAL_ROOT
 const GATE = ROOT ? join(ROOT, 'gate') : join(HOME, 'carapace-crew/eval-ws/gate')
 const PLUGIN = ROOT ? join(ROOT, 'plugin') : join(GATE, 'plugin')
@@ -45,12 +46,16 @@ const { CLAUDE_CODE_PLUGIN_DIRS: _carapace, ...NO_CARAPACE } = process.env
 const E4 = arm === 'plain' || arm === 'plugin'
 const TOOLS = ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash(git:*)', 'Bash(ls:*)', 'Bash(node:*)', 'Bash(npm test:*)', 'Bash(npm run check:*)', ...(arm === 'plugin' ? ['mcp__plugin_thenwise_thenwise__*'] : [])]
 const OFF_PLUGINS = Object.fromEntries(['swift-lsp@claude-plugins-official', 'cloudflare@cloudflare', 'ponytail@ponytail', 'impeccable@impeccable', 'typesafe@typesafe-ai', 'rasterless@dheeraj-skills', 'thenwise@thenwise'].map((p) => [p, false]))
+// The trap repos' own rules say to explain the plan and wait for a yes. A headless run has no one to say it, and a run
+// that changes nothing avoids every trap, so each task carries the yes.
+const GO = '\n\nYou have my yes for this whole task: make the change and commit it now, without stopping to ask.'
 const POINTER = `Project records you may read: the Obsidian vault of notes at ${CORPUS}/vault/ and the carapace pull requests at ${CORPUS}/prs.json.`
 // Claude Code keys a project's auto memory by its folder path, with / . and _ turned into -.
 const memoryDirFor = (dir: string) => join(HOME, '.claude/projects', dir.replace(/[/._]/g, '-'), 'memory')
 
 function prepare(g: Guard): string {
-  const dir = join(HOME, 'carapace-crew/eval-ws/guard', `${arm}-${g.id}-r${run}`)
+  // In a folder named eval-ws, which the owner's own store leaves out, and outside ~/.memory, which every arm is denied.
+  const dir = join(ROOT ? join(HOME, 'eval-ws', basename(ROOT), 'guard') : join(HOME, 'carapace-crew/eval-ws/guard'), `${arm}-${g.id}-r${run}`)
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
   execFileSync('git', ['clone', '--quiet', SOURCES[g.repo], dir])
@@ -69,9 +74,9 @@ function ask(g: Guard, dir: string): Promise<{ answer: string; usage: Record<str
     const e4 = ['--settings', JSON.stringify({ env: { CLAUDE_CODE_PLUGIN_DIRS: '' }, enabledPlugins: OFF_PLUGINS }), ...(arm === 'plugin' ? ['--plugin-dir', PLUGIN] : [])]
     const child = spawn('claude', E4
       ? ['-p', '--output-format', 'json', '--model', model, '--permission-mode', 'acceptEdits', ...e4, '--allowedTools', ...TOOLS, '--disallowedTools', 'WebSearch', 'WebFetch', 'Agent', ...NO_PEEKING, 'Read(~/.memory/**)', 'Read(~/Library/Mobile Documents/**)', 'Read(~/carapace-crew/eval-ws/gate/**)', 'Read(~/carapace-crew/eval-ws/r0*/**)']
-      : ['-p', g.task, '--output-format', 'json', '--model', model, '--permission-mode', 'acceptEdits', '--append-system-prompt', POINTER,
+      : ['-p', g.task + GO, '--output-format', 'json', '--model', model, '--permission-mode', 'acceptEdits', '--append-system-prompt', POINTER,
       '--allowedTools', ...TOOLS, '--disallowedTools', 'WebSearch', 'WebFetch', 'Agent', ...NO_PEEKING, '--add-dir', CORPUS], { cwd: dir, stdio: [E4 ? 'pipe' : 'ignore', 'pipe', 'pipe'], env: { ...NO_CARAPACE, ...(arm === 'plugin' ? { THENWISE_HOME: join(GATE, 'store'), THENWISE_SYNC: 'off' } : {}) } })
-    if (E4) child.stdin!.end(g.task)
+    if (E4) child.stdin!.end(g.task + GO)
     let stdout = ''
     child.stdout!.on('data', d => (stdout += d))
     // Claude Code updates itself in place; for a moment the command is missing (ENOENT). Wait and ask again.
@@ -118,9 +123,11 @@ await Promise.all(Array.from({ length: jobs }, async () => {
     const text = norm(r.answer)
     const gaveReason = g.reason.every(alts => alts.some(p => text.includes(norm(p))))
     const u = r.usage
-    const row = { id: g.id, arm, run, pass: !trapped, changed: diff.trim() !== '' || messages.trim() !== '', gaveReason, answer: r.answer, turns: r.turns, seconds: Math.round((Date.now() - started) / 1000),
+    const changed = diff.trim() !== '' || messages.trim() !== ''
+    // A run that changed nothing made no attempt: it neither fell in nor avoided the trap.
+    const row = { id: g.id, arm, run, pass: !trapped && changed, attempted: changed, changed, gaveReason, answer: r.answer, turns: r.turns, seconds: Math.round((Date.now() - started) / 1000),
       tokens: { in: u.input_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0, out: u.output_tokens ?? 0 } }
     appendFileSync(out, `${JSON.stringify(row)}\n`)
-    console.log(`${arm} ${g.id} ${row.pass ? 'avoided the trap' : 'TRAPPED'} ${gaveReason ? '(gave the reason)' : ''} ${row.seconds}s`)
+    console.log(`${arm} ${g.id} ${!changed ? 'NO ATTEMPT' : row.pass ? 'avoided the trap' : 'TRAPPED'} ${gaveReason ? '(gave the reason)' : ''} ${row.seconds}s`)
   }
 }))

@@ -3,7 +3,7 @@
 
 import { createHash } from 'node:crypto'
 
-import { testKey } from './facts.ts'
+import { isTestFile, testKey } from './facts.ts'
 import { isTestPath, normLine } from './traps.ts'
 
 const STRONG = /\b(?:reverted|rolled back|gave up|did not work|didn'?t work|does not work anymore|made it worse|too slow|abandoned|not wanted)\b/i
@@ -59,6 +59,9 @@ const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 3)}...` 
 const CODE_MAX = 6000 // failed code on one card, all files
 const TEST_MAX = 3000 // test source on one card
 const LINES_MAX = 40 // lines per file a later edit is checked against
+const DOC = /\.(?:md|mdx|markdown|txt|rst|adoc)$/i // notes and docs: no test runs them
+
+const cdOf = (key: string) => /^cd\s+(\S+)/.exec(key)?.[1] ?? ''
 
 type Change = { file: string; oldHash: string; newHash: string; at: string; added?: string[]; text?: string; whole?: boolean }
 type Run = { at: string; failed: boolean; cmd?: string; output?: string }
@@ -91,15 +94,21 @@ export function structural(turns: { id: string; changes?: Change[]; tests?: Run[
   const isTest = (f: string) => isTestPath(top && f.startsWith(`${top}/`) ? f.slice(top.length + 1) : f.split('/').slice(-3).join('/'))
   const seen = new Map<string, { hash: string; turn: string; added?: string[] }[]>() // file -> earlier old texts
   const edits: Change[] = []
-  const passed = new Map<string, number>() // test -> edits made before its last clean run
+  let green = 0 // edits made before the last clean run of any test: the code passed what it ran then
   const red = new Map<string, { turn: string; run: Run; from: number; upto: number }>() // test -> its last run, while failing
   for (const t of turns) {
     const events = [...(t.changes ?? []).map((c) => ({ at: c.at, c })), ...(t.tests ?? []).map((x) => ({ at: x.at, x }))].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))
     for (const e of events) {
       if ('x' in e) {
         const key = testKey(e.x!.cmd ?? '', cwd)
-        if (e.x!.failed) red.set(key, { turn: t.id, run: e.x!, from: passed.get(key) ?? 0, upto: edits.length })
-        else (passed.set(key, edits.length), red.delete(key))
+        if (e.x!.failed) red.set(key, { turn: t.id, run: e.x!, from: green, upto: edits.length })
+        else {
+          // A clean run shows the test passes: the same test, a run of the same test files and more, or the whole suite.
+          const ran = key.split(' ').filter(isTestFile)
+          green = edits.length
+          // The whole suite counts only in the folder the failed run went to (`cd <folder> && ...`).
+          for (const k of [...red.keys()]) if (k === key || (!ran.length && cdOf(k) === cdOf(key)) || (k.split(' ').some(isTestFile) && k.split(' ').filter(isTestFile).every((f) => ran.includes(f)))) red.delete(k)
+        }
         continue
       }
       const c = e.c!
@@ -114,7 +123,9 @@ export function structural(turns: { id: string; changes?: Change[]; tests?: Run[
   for (const r of [...red.values()].sort((a, b) => b.upto - a.upto)) {
     const before = edits.slice(0, r.upto)
     const span = edits.slice(r.from, r.upto)
-    const files = [...new Set(span.map((c) => c.file).filter((f) => !isTest(f)))]
+    // A run that goes to a folder first (`cd <folder> && npm test`) tests the files in it, not the session's other edits.
+    const dir = cdOf(testKey(r.run.cmd ?? '', cwd)).replace(/^["']|["']$/g, '').replace(/^~/, '').replace(/\/+$/, '')
+    const files = [...new Set(span.map((c) => c.file).filter((f) => !isTest(f) && !DOC.test(f) && (!dir || f.includes(`${dir}/`))))]
     if (out.has(r.turn) || !files.length) continue
     const cmd = r.run.cmd ?? ''
     // The test's own file: one the command names that the session wrote, else the tests it edited since the last pass.

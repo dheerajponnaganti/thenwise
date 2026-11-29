@@ -145,4 +145,12 @@ test('a failed-test dead end is a test that never passes again in the session, o
   const loop = structural([{ id: 't1', changes: [edit('/p/src/trim.ts', '1', 'a')], tests: [run('2', true)] }, { id: 't2', changes: [edit('/p/src/trim.ts', '3', 'b')], tests: [run('4', true)] }])
   assert.deepEqual([...loop.keys()], ['t2'])
   assert.deepEqual(loop.get('t2')?.files, ['/p/src/trim.ts'])
+  // Files edited before any clean run, and notes, are not what failed.
+  const since = structural([{ id: 't1', changes: [edit('/p/src/old.ts', '1', 'a')], tests: [{ at: '2', failed: false, cmd: 'node --test test/other.test.ts' }] }, { id: 't2', changes: [edit('/p/src/trim.ts', '3', 'b'), edit('/p/README.md', '4', 'c')], tests: [run('5', true)] }])
+  assert.deepEqual(since.get('t2')?.files, ['/p/src/trim.ts'])
+  // A clean run of the whole suite later shows the test passes too.
+  assert.equal(structural([{ id: 't1', changes: [edit('/p/src/trim.ts', '1', 'a')], tests: [run('2', true), { at: '3', failed: false, cmd: 'npm test' }] }]).size, 0)
+  const away = { at: '2', failed: true, cmd: 'cd ~/a && npm test' }
+  assert.equal(structural([{ id: 't1', changes: [edit('/h/a/src/trim.ts', '1', 'a')], tests: [away, { at: '3', failed: false, cmd: 'cd ~/b && npm test' }] }]).size, 1, 'a whole suite that passed in another folder')
+  assert.deepEqual(structural([{ id: 't1', changes: [edit('/h/a/src/trim.ts', '1', 'a'), edit('/h/other/plates.py', '2', 'b')], tests: [{ ...away, at: '3' }] }]).get('t1')?.files, ['/h/a/src/trim.ts'], 'a run in a folder blames only the files in it')
 })

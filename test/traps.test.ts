@@ -393,6 +393,10 @@ test('a piped test run that exits 0 but prints a failing summary is a failed run
   }
   const green = parseSession(chatRows('/p', 's', [{ at: '2026-10-20T10:00:00Z', prompt: 'run them', calls: [{ id: 't1', name: 'Bash', input: { command: 'npm test | tail' }, out: '# pass 3\n# fail 0' }] }]).split('\n'), 's', '/home')
   assert.equal(green.turns[0]!.tests[0]!.failed, false, 'a summary of no failures is a pass')
+  const chained = parseSession(chatRows('/p', 's', [{ at: '2026-10-20T10:00:00Z', prompt: 'run them', calls: [{ id: 't1', name: 'Bash', input: { command: 'node --test test/a.test.ts; false' }, out: '# pass 3\n# fail 0', error: true }] }]).split('\n'), 's', '/home')
+  assert.equal(chained.turns[0]!.tests[0]!.failed, false, 'a run whose own summary says no failures passed, whatever failed after it')
+  const missing = parseSession(chatRows('/p', 's', [{ at: '2026-10-20T10:00:00Z', prompt: 'run them', calls: [{ id: 't1', name: 'Bash', input: { command: 'pytest -q' }, out: 'zsh:1: command not found: pytest', error: true }] }]).split('\n'), 's', '/home')
+  assert.equal(missing.turns[0]!.tests[0]!.failed, false, 'a runner that is not installed ran no test')
 })
 
 const TRIM_SRC = "export function trimmed(ran: Ran) {\n  const text = cut(ran.text, 4000)\n  return bash({ isError: true, result: text, text })\n}\n"

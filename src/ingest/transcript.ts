@@ -2,7 +2,7 @@
 
 import { keyLine, normLine } from './traps.ts'
 import { createHash } from 'node:crypto'
-import { commandParts, FAIL_SUMMARY, isTestRun } from '../core/testrun.ts'
+import { commandParts, FAIL_SUMMARY, isTestRun, NOT_RUN, PASS_SUMMARY } from '../core/testrun.ts'
 import { posix } from 'node:path'
 import { crc32, gunzipSync, inflateRawSync } from 'node:zlib'
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
@@ -23,7 +23,7 @@ export function errorLine(out: string): string | undefined {
 // Where a failing test's report starts: its name line (node, TAP, jest, pytest, go) or its first assertion or error.
 const FAIL_START = /^(?:✖|✗|×|not ok\b|●|FAIL(?:ED)?\b|--- FAIL|_{3,} \S|E {2,}|\S.*\bAssertionError\b|\S.*\bError:)/
 // TAP and node bookkeeping lines that say nothing about the failure.
-const FAIL_NOISE = /^(?:at\s|✔|ok\s|PASS\b|---$|\.\.\.$|duration_ms:|type:|failureType:|location:|code:|operator:|generatedMessage:|\^+$|node:internal)/
+const FAIL_NOISE = /^(?:at\s|✔|ok\s|PASS\b|---$|\.\.\.$|duration_ms:|type:|failureType:|location:|code:|operator:|generatedMessage:|error: \|-?$|ℹ\s|# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b|✖ failing tests:|\^+$|node:internal)/
 /** What a failed run printed about its failure: the failing test's name line, its assertion and its values, up to 800
  * characters, with stack frames left out. Else the run's error line. */
 export function failExcerpt(out: string): string | undefined {
@@ -386,8 +386,9 @@ export function parseSession(text: string | Iterable<string>, id: string, home: 
           const out = textOf(b.content)
           // A nonzero exit is the tests' only when no later command in their && chain shows it ran.
           const passed = !!hit.proof?.every((after) => after.some((k) => RAN[k].test(out)))
-          // A run piped through `| tail` exits 0 whatever its tests did: the runner's own summary says it failed.
-          const failed = (b.is_error === true || FAIL_SUMMARY.test(out)) && !passed
+          // The runner's own summary beats the exit code: a run piped through `| tail` exits 0 whatever its tests did, and a
+          // run whose summary shows no failure passed, though a later command in the call failed.
+          const failed = (FAIL_SUMMARY.test(out) || (b.is_error === true && !PASS_SUMMARY.test(out) && !NOT_RUN.test(out))) && !passed
           const output = failed ? failExcerpt(out) : undefined
           if (hit.cmd) hit.turn.tests.push({ at: hit.at ?? hit.turn.at, failed, cmd: hit.cmd, ...(output ? { output } : {}) })
           if (hit.kind === 'agent') {

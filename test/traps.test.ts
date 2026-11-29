@@ -591,3 +591,26 @@ test('the prompt hook drops pointer lines that name the same turn or session as 
     w.destroy()
   }
 })
+
+test('the output excerpt on a card prefers the failure of the test the session wrote over unrelated failures before it', async () => {
+  const { failExcerpt } = await import('../src/ingest/transcript.ts')
+  const out = ['(fail) golden: a fresh job with a plan [348.19ms]', '  AssertionError: fresh job on terminal: the frame changed.', '(fail) golden: a narrow band [162.98ms]', '  AssertionError: narrow band: the frame changed.', '(fail) a long history: only the last 400 prompts are kept [1.92ms]', '  AssertionError: expect(received).toHaveLength()', '  Expected: length 400', '  Received: length 3000', ' 175 pass', ' 7 fail'].join('\n')
+  const source = "test('a long history: only the last 400 prompts are kept', () => {\n  expect(groupRepeats(many)).toHaveLength(400)\n})"
+  const e = failExcerpt(out, [source])!
+  assert.match(e, /^\(fail\) a long history[\s\S]*Expected: length 400\nReceived: length 3000/, e)
+  assert.match(failExcerpt(out)!, /^\(fail\) golden: a fresh job/, 'with nothing to prefer, the first failure')
+  assert.match(failExcerpt(`26:const STRICT = /Error:/\n${out}`)!, /^\(fail\) golden: a fresh job/, 'a failing test line beats a line that only says Error:')
+})
+
+test('claude plugin test is a test run, and its " N fail" summary marks a piped run failed', async () => {
+  const { parseSession } = await import('../src/ingest/transcript.ts')
+  const plugin = parseSession(chatRows('/p', 's', [{ at: '2026-10-20T10:00:00Z', prompt: 'run them', calls: [{ id: 't1', name: 'Bash', input: { command: "claude plugin test . 2>&1 | grep -E -A6 '^\\(fail\\)'" }, out: '(fail) a long history keeps 400 [1.9ms]\n  Expected: length 400\n 175 pass\n 7 fail' }] }]).split('\n'), 's', '/home')
+  assert.equal(plugin.turns[0]!.tests.length, 1, 'claude plugin test is a test run')
+  assert.equal(plugin.turns[0]!.tests[0]!.failed, true)
+})
+
+test('node --test cut by tail above its summary still fails on its failing test lines', async () => {
+  const { parseSession } = await import('../src/ingest/transcript.ts')
+  const cut = parseSession(chatRows('/p', 's', [{ at: '2026-10-20T10:00:00Z', prompt: 'run them', calls: [{ id: 't1', name: 'Bash', input: { command: 'node --test test/u.test.ts 2>&1 | tail -20' }, out: 'test at test/u.test.ts:26:1\n✖ #113: announces an update once (2.4ms)\n  AssertionError [ERR_ASSERTION]: the newer tool said it once already' }] }]).split('\n'), 's', '/home')
+  assert.equal(cut.turns[0]!.tests[0]!.failed, true, 'a failing test line with no summary')
+})

@@ -21,14 +21,27 @@ export function errorLine(out: string): string | undefined {
 }
 
 // Where a failing test's report starts: its name line (node, TAP, jest, pytest, go) or its first assertion or error.
-const FAIL_START = /^(?:✖|✗|×|not ok\b|●|FAIL(?:ED)?\b|--- FAIL|_{3,} \S|E {2,}|\S.*\bAssertionError\b|\S.*\bError:)/
+const FAIL_START = /^(?:✖|✗|×|not ok\b|\(fail\)|●|FAIL(?:ED)?\b|--- FAIL|_{3,} \S|E {2,}|\S.*\bAssertionError\b|\S.*\bError:)/
+const FAIL_NAME = /^(?:✖|✗|×|not ok\b|\(fail\)|●|FAIL(?:ED)?\b|--- FAIL|_{3,} \S)/
 // TAP and node bookkeeping lines that say nothing about the failure.
-const FAIL_NOISE = /^(?:at\s|✔|ok\s|PASS\b|---$|\.\.\.$|duration_ms:|type:|failureType:|location:|code:|operator:|generatedMessage:|error: \|-?$|ℹ\s|# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b|✖ failing tests:|\^+$|node:internal)/
+const FAIL_NOISE = /^(?:at\s|✔|ok\s|PASS\b|\(pass\)|--$|\S+\.(?:test|spec)\.\w+:$|---$|\.\.\.$|duration_ms:|type:|failureType:|location:|code:|operator:|generatedMessage:|error: \|-?$|ℹ\s|# (?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b|✖ failing tests:|\^+$|node:internal)/
+/** A failing test's name from its report line: `(fail) name [2ms]`, `✖ name (2ms)`, `not ok 1 - name`. */
+const failName = (l: string) => l.replace(/^(?:\(fail\)|✖|✗|×|not ok \d+ -|●|--- FAIL:|FAIL(?:ED)?)\s*/, '').replace(/\s*[[(][\d.]+\s*m?s[\])]\s*$/, '').trim()
 /** What a failed run printed about its failure: the failing test's name line, its assertion and its values, up to 800
- * characters, with stack frames left out. Else the run's error line. */
-export function failExcerpt(out: string): string | undefined {
+ * characters, with stack frames left out. Else the run's error line. With `prefer` (the session's test source and file
+ * names), the failure of a test it names comes first: a suite can fail elsewhere in the same run. */
+export function failExcerpt(out: string, prefer: string[] = []): string | undefined {
   const lines = out.split('\n').map((l) => l.trim())
-  const start = lines.findIndex((l) => FAIL_START.test(l))
+  // A failing test's own name line beats a line that only says Error: (grep output and logs print those too).
+  const all = lines.flatMap((l, i) => (FAIL_START.test(l) ? [i] : []))
+  const names = all.filter((i) => FAIL_NAME.test(lines[i]!))
+  const starts = names.length ? names : all
+  const named = starts.find((i) => {
+    const n = failName(lines[i]!)
+    const block = lines.slice(i, starts.find((j) => j > i) ?? i + 12).join('\n')
+    return prefer.some((p) => (n.length >= 8 && p.includes(n)) || (p.length >= 4 && !p.includes('\n') && block.includes(p)))
+  })
+  const start = named ?? starts[0] ?? -1
   if (start < 0) return errorLine(out)
   let text = ''
   for (const l of lines.slice(start)) {
@@ -66,7 +79,8 @@ export interface Turn {
   /** Each file change as hashes of the text before and after, in order: an undo shows as a hash coming back. `text` is the
    * file as the change left it (`whole`), or only the change's new text when the file before it is unknown. */
   changes: { file: string; oldHash: string; newHash: string; at: string; added?: string[]; text?: string; whole?: boolean }[]
-  /** Each test run, its command (cut to 200 characters), whether it failed, and for a failure what it printed about it. */
+  /** Each test run, its command (cut to 200 characters), whether it failed, and for a failure what it printed (its last
+   * 20,000 characters): a card picks its excerpt once it knows which files the session wrote. */
   tests: { at: string; failed: boolean; cmd?: string; output?: string }[]
   /** The tool stopped this turn: a usage or rate limit, or an API error. Its text is not part of the reply. */
   cutOff?: { at: string; text: string }
@@ -389,7 +403,7 @@ export function parseSession(text: string | Iterable<string>, id: string, home: 
           // The runner's own summary beats the exit code: a run piped through `| tail` exits 0 whatever its tests did, and a
           // run whose summary shows no failure passed, though a later command in the call failed.
           const failed = (FAIL_SUMMARY.test(out) || (b.is_error === true && !PASS_SUMMARY.test(out) && !NOT_RUN.test(out))) && !passed
-          const output = failed ? failExcerpt(out) : undefined
+          const output = failed ? out.slice(-20_000) : undefined
           if (hit.cmd) hit.turn.tests.push({ at: hit.at ?? hit.turn.at, failed, cmd: hit.cmd, ...(output ? { output } : {}) })
           if (hit.kind === 'agent') {
             const report = agentReport(out).slice(0, 8000) // a subagent's report to the turn that asked

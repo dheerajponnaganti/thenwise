@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto'
 
 import { isTestFile, testKey } from './facts.ts'
+import { failExcerpt } from './transcript.ts'
 import { isTestPath, normLine } from './traps.ts'
 
 const STRONG = /\b(?:reverted|rolled back|gave up|did not work|didn'?t work|does not work anymore|made it worse|too slow|abandoned|not wanted)\b/i
@@ -59,6 +60,7 @@ const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 3)}...` 
 const CODE_MAX = 6000 // failed code on one card, all files
 const TEST_MAX = 3000 // test source on one card
 const LINES_MAX = 40 // lines per file a later edit is checked against
+const TEMP = /\/claude-\d+\/[^/]+\/[^/]+\/scratchpad\// // Claude Code's scratchpad: patch scripts and copies, not the project's code
 const DOC = /\.(?:md|mdx|markdown|txt|rst|adoc)$/i // notes and docs: no test runs them
 
 const cdOf = (key: string) => /^cd\s+(\S+)/.exec(key)?.[1] ?? ''
@@ -125,7 +127,7 @@ export function structural(turns: { id: string; changes?: Change[]; tests?: Run[
     const span = edits.slice(r.from, r.upto)
     // A run that goes to a folder first (`cd <folder> && npm test`) tests the files in it, not the session's other edits.
     const dir = cdOf(testKey(r.run.cmd ?? '', cwd)).replace(/^["']|["']$/g, '').replace(/^~/, '').replace(/\/+$/, '')
-    const files = [...new Set(span.map((c) => c.file).filter((f) => !isTest(f) && !DOC.test(f) && (!dir || f.includes(`${dir}/`))))]
+    const files = [...new Set(span.map((c) => c.file).filter((f) => !isTest(f) && !DOC.test(f) && !TEMP.test(f) && (!dir || f.includes(`${dir}/`))))]
     if (out.has(r.turn) || !files.length) continue
     const cmd = r.run.cmd ?? ''
     // The test's own file: one the command names that the session wrote, else the tests it edited since the last pass.
@@ -139,10 +141,12 @@ export function structural(turns: { id: string; changes?: Change[]; tests?: Run[
       const has = whole[f] === undefined ? undefined : new Set(whole[f]!.split('\n').map(normLine))
       return [f, [...new Set(span.filter((c) => c.file === f).flatMap((c) => c.added ?? []))].filter((l) => !has || has.has(l)).slice(0, LINES_MAX)]
     }))
-    const cause = r.run.output?.replace(/\s+/g, ' ').trim()
+    // The failure of the test the session wrote, or of a file it edited, before other failures in the same run.
+    const output = r.run.output === undefined ? undefined : failExcerpt(r.run.output, [...Object.values(textsOf(tests, before, span, Infinity)), ...[...files, ...tests].map((f) => f.split('/').pop()!.replace(/\.[^.]+$/, ''))])
+    const cause = output?.replace(/\s+/g, ' ').trim()
     out.set(r.turn, {
       text: `test failed${cause ? `: ${cut(cause, 240)}` : ''}${cmd ? ` (${cut(cmd, 60)})` : ''} after editing ${files.map(alias).join(', ')}`,
-      kind: 'failed-test', files, lines, ...(cmd ? { cmd } : {}), ...(Object.keys(code).length ? { code } : {}), ...(test ? { test } : {}), ...(r.run.output ? { output: r.run.output } : {}),
+      kind: 'failed-test', files, lines, ...(cmd ? { cmd } : {}), ...(Object.keys(code).length ? { code } : {}), ...(test ? { test } : {}), ...(output ? { output } : {}),
     })
   }
 

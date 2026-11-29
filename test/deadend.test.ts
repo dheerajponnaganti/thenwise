@@ -148,6 +148,7 @@ test('a failed-test dead end is a test that never passes again in the session, o
   // Files edited before any clean run, and notes, are not what failed.
   const since = structural([{ id: 't1', changes: [edit('/p/src/old.ts', '1', 'a')], tests: [{ at: '2', failed: false, cmd: 'node --test test/other.test.ts' }] }, { id: 't2', changes: [edit('/p/src/trim.ts', '3', 'b'), edit('/p/README.md', '4', 'c')], tests: [run('5', true)] }])
   assert.deepEqual(since.get('t2')?.files, ['/p/src/trim.ts'])
+  assert.equal(structural([{ id: 't1', changes: [edit('/private/tmp/claude-501/-Users-o/a1b2/scratchpad/patch.py', '1', 'a')], tests: [run('2', true)] }]).size, 0, 'a scratch script in the agent scratchpad is no failed code')
   // A clean run of the whole suite later shows the test passes too.
   assert.equal(structural([{ id: 't1', changes: [edit('/p/src/trim.ts', '1', 'a')], tests: [run('2', true), { at: '3', failed: false, cmd: 'npm test' }] }]).size, 0)
   const away = { at: '2', failed: true, cmd: 'cd ~/a && npm test' }

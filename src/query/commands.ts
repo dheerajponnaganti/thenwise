@@ -525,20 +525,22 @@ export function trace(g: Graph, target: string, cap = 100, offset = 0, budget = 
     const hits = s.good.slice(0, 8).sort((a, b) => ms(b.node.at) - ms(a.node.at))
     return [`trace "${target}": no file, PR, commit or note by that name; showing ${hits.length} topic matches, newest first, grouped by date`, `searched: ${s.terms.join(' ')}`, ...grouped(hits.map((h) => ({ date: h.node.at, text: result(0, h).replace(/^0\. /, '- ') })))].join('\n\n')
   }
-  const out = [`trace "${target}": ${ex.map((e) => `${e.why} -> ${label(g, e.id)}`).join('; ')}`, ...ex.filter((e) => e.id.startsWith('file:')).slice(0, 1).flatMap((e) => fileMates(g, e.id)), ...fileTests(g, ex.filter((e) => e.id.startsWith('file:')).slice(0, 3).map((e) => e.id), target), cutNote()]
+  // A file of this repo comes with the same file in its other clones and worktrees (`also`): one history.
+  const files = ex.filter((e) => e.id.startsWith('file:'))
+  const out = [`trace "${target}": ${ex.map((e) => `${e.why} -> ${label(g, e.id)}${e.also ? ` (and ${e.also.length} other checkout${e.also.length === 1 ? '' : 's'})` : ''}`).join('; ')}`, ...files.slice(0, 1).flatMap((e) => [e.id, ...(e.also ?? [])].flatMap((f) => fileMates(g, f))), ...fileTests(g, files.slice(0, 3).flatMap((e) => [e.id, ...(e.also ?? [])]), target), cutNote()]
   const items: { date: string; text: string }[] = []
-  for (const { id } of ex.slice(0, 3)) {
+  for (const { id, also = [] } of ex.slice(0, 3)) {
     const t = g.nodes.get(id)!
     const keys = [id.split('#').pop()!, id.split(':').pop()!.slice(0, 7), t.title, ...((t.extra.aliases as string[] | undefined) ?? [])].filter((k) => k.length >= 3)
-    const seen = new Set<string>([id])
-    const nb = (g.adj.get(id) ?? []).filter((e) => e.kind !== 'part_of' && !g.isHub(e.to) && g.inScope(g.nodes.get(e.to)) && !seen.has(e.to) && seen.add(e.to)).sort((a, b) => +offMain(g.nodes.get(a.to)!) - +offMain(g.nodes.get(b.to)!) || ms(g.nodes.get(b.to)!.at) - ms(g.nodes.get(a.to)!.at) || (a.to < b.to ? -1 : 1))
+    const seen = new Set<string>([id, ...also])
+    const nb = [id, ...also].flatMap((f) => (g.adj.get(f) ?? []).map((e) => ({ ...e, from: f }))).filter((e) => e.kind !== 'part_of' && !g.isHub(e.to) && g.inScope(g.nodes.get(e.to)) && !seen.has(e.to) && seen.add(e.to)).sort((a, b) => +offMain(g.nodes.get(a.to)!) - +offMain(g.nodes.get(b.to)!) || ms(g.nodes.get(b.to)!.at) - ms(g.nodes.get(a.to)!.at) || (a.to < b.to ? -1 : 1))
     if (nb.length > cap) out.push(`${label(g, id)} is linked to ${nb.length} items; the newest ${cap} are shown.`)
     const own = pick(g, id, [])
     if (own) items.push({ date: t.at, text: `- [${t.kind}] ${id} (the target itself)\n   date: ${local(t.at)}   project: ${g.projectName(t)}   source: ${sourceOf(t)}\n${quoted(excerpt(own.text, 500))}` })
     for (const e of nb.slice(0, cap)) {
       const n = g.nodes.get(e.to)!
       const p = pick(g, e.to, keys)
-      const rel = e.out ? sentence(g, id, e.to, e.kind, e.extra) : sentence(g, e.to, id, e.kind, e.extra)
+      const rel = e.out ? sentence(g, e.from, e.to, e.kind, e.extra) : sentence(g, e.to, e.from, e.kind, e.extra)
       items.push({ date: n.at, text: `- [${n.kind}] ${n.id}\n   date: ${local(n.at)}   project: ${g.projectName(n)}   source: ${sourceOf(n)}\n   link: ${rel}${deadNote(n)}${p ? `\n${quoted(excerpt(p.text, 300, keys))}` : ''}` })
     }
   }

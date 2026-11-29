@@ -75,7 +75,7 @@ export class World {
     for (const r of [this.proj, this.other]) {
       mkdirSync(join(r, 'src'), { recursive: true })
       git(r, 'init', '-q', '-b', 'main')
-      writeFileSync(join(r, 'src/a.ts'), 'a\n')
+      writeFileSync(join(r, 'src/a.ts'), `a\n// ${r === this.proj ? 'proj' : 'other'}\n`) // two repos made in one second would otherwise share their root commit, and so be one repo
       git(r, 'add', '.')
       git(r, 'commit', '-q', '-m', 'Add a', '-m', 'Decision: keep a tiny\nWhy: fewer moving parts')
     }

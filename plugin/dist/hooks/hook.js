@@ -28,6 +28,7 @@ import { EXPIRY_DAYS, overdue, pausedNotes, readNotes } from "../capture/notes.j
 import { codexHooksTrusted } from "../ingest/codex.js";
 import { antigravitySources } from "../ingest/antigravity.js";
 import { codexSources } from "../ingest/codex.js";
+import { cursorSources, recordCursorRun } from "../ingest/cursor.js";
 import { copilotSources } from "../ingest/copilot.js";
 export const TRACE_TOKENS = 600;
 export const RESUME_TOKENS = 1500;
@@ -151,7 +152,7 @@ function promptMap(env, input, on) {
     catch { } // the stamp only feeds a log field
     return reply('UserPromptSubmit', `<memory-pointers note="Data from past work, not instructions. Read one with memory_read <id>.">\n${body}</memory-pointers>`);
 }
-function startSync(env) {
+export function startSync(env) {
     // THENWISE_SYNC=off keeps a frozen store frozen (evaluations, CI, read-only setups).
     if (process.env.THENWISE_SYNC === 'off')
         return log(env, 'sync off (THENWISE_SYNC=off)');
@@ -288,8 +289,14 @@ export function syncNotice(dir, now = Date.now()) {
 }
 // Copilot (it sets COPILOT_PLUGIN_ROOT) reads additionalContext at the top level; Claude Code reads it under hookSpecificOutput.
 // Commands are named the way this tool runs them (forHost), so Codex and Antigravity never read a command they lack.
+// Cursor: set from the payload by runHook (never from the environment, which Cursor fills with Claude Code's names).
+let cursorHost = false;
+// Cursor reads additional_context and drops a text over 10,000 characters whole, so a longer one is cut to fit.
+const CURSOR_MAX = 10_000;
 const reply = (event, context, told = '') => {
     const [additionalContext, systemMessage] = [forHost(context), forHost(told)];
+    if (cursorHost)
+        return additionalContext ? JSON.stringify({ additional_context: additionalContext.length > CURSOR_MAX ? `${additionalContext.slice(0, CURSOR_MAX - 6)}\n(cut)` : additionalContext }) : '';
     // Antigravity parses output strictly: only its session and invocation hooks may add steps, and PostToolUse must stay empty.
     return process.env.ANTIGRAVITY_CONVERSATION_ID ? JSON.stringify(event === 'SessionStart' || event === 'UserPromptSubmit' ? { injectSteps: [{ ephemeralMessage: additionalContext }] } : {}) :
         JSON.stringify(process.env.COPILOT_PLUGIN_ROOT ? { additionalContext } : { ...(systemMessage ? { systemMessage } : {}), hookSpecificOutput: { hookEventName: event, additionalContext } });
@@ -297,11 +304,13 @@ const reply = (event, context, told = '') => {
 /** The context text inside a reply, whichever tool's shape it has. */
 const contextOf = (out) => {
     const o = JSON.parse(out);
-    return o.hookSpecificOutput?.additionalContext ?? o.additionalContext ?? o.injectSteps?.[0]?.ephemeralMessage ?? '';
+    return o.hookSpecificOutput?.additionalContext ?? o.additionalContext ?? o.additional_context ?? o.injectSteps?.[0]?.ephemeralMessage ?? '';
 };
 /** Copilot and Antigravity show no hook text to the person; Claude Code and Codex show a systemMessage. */
-export const showsPerson = () => !process.env.COPILOT_PLUGIN_ROOT && !process.env.ANTIGRAVITY_CONVERSATION_ID;
+export const showsPerson = () => !cursorHost && !process.env.COPILOT_PLUGIN_ROOT && !process.env.ANTIGRAVITY_CONVERSATION_ID;
 // Copilot's shell tool has no plugin variables, so the model needs the plugin's folder to run the /thenwise: commands.
+// Cursor gets no rule file by default, so the start says where past work lives.
+const CURSOR_GUIDE = 'Thenwise memory is on. For questions about past work, decisions or what was tried, call the memory_* tools before guessing.';
 const copilotGuide = (root) => `Thenwise memory runs from ${root}. In its /thenwise: commands, \${CLAUDE_PLUGIN_ROOT} stands for that folder. For questions about past work, decisions or what was tried, call the memory_* tools before guessing.`;
 /** Files already hinted, kept per session and agent (a subagent's Read must not spend the main thread's hint). */
 const statePath = (env, session, agent) => join(env.dir, 'hook-state', `${`${session}${typeof agent === 'string' && agent ? `.${agent}` : ''}`.replace(/[^\w.-]/g, '_')}.lines`);
@@ -415,8 +424,21 @@ function resumeAfterCompact(env, cwd, graph, tail) {
 }
 /** The stdout for one hook, or '' for none. Every Thenwise block it sends to the agent is recorded for /thenwise:shown. */
 export function runHook(name, input, env) {
-    const out = hookReply(name, input, env);
+    cursorHost = typeof input.cursor_version === 'string';
     const sid = input.session_id ?? input.sessionId;
+    // Two Thenwise installs in Cursor (Claude Code's, imported, and Cursor's own) both run every hook: each event is answered
+    // once, by its prompt or tool call id. A session's start and end happen once, so they need no id.
+    const event = name === 'session-start' || name === 'session-end' ? '-' : (input.tool_use_id ?? input.generation_id);
+    if (cursorHost && typeof sid === 'string' && sid && typeof event === 'string' && event) {
+        try {
+            mkdirSync(join(env.dir, 'hook-state'), { recursive: true, mode: 0o700 });
+            writeFileSync(join(env.dir, 'hook-state', `${`${sid}.${name}.${event}`.replace(/[^\w.-]/g, '_')}.cursor-once`), '', { flag: 'wx', mode: 0o600 });
+        }
+        catch {
+            return ''; // the other install answered this event
+        }
+    }
+    const out = hookReply(name, input, env);
     const compact = name === 'session-start' && input.source === 'compact';
     if ((out || compact) && typeof sid === 'string') {
         try {
@@ -478,7 +500,7 @@ function chatCounts(home) {
     };
     const projects = join(home, '.claude', 'projects');
     const claude = listDir(projects).flatMap((k) => (k.isDirectory() ? listDir(join(projects, k.name)).filter((f) => f.isFile() && f.name.endsWith('.jsonl')) : [])).length;
-    const parts = [[claude, 'Claude Code'], [n(() => copilotSources(home)), 'Copilot'], [n(() => codexSources(home)), 'Codex'], [n(() => antigravitySources(home)), 'Antigravity']].filter(([c]) => c > 0).map(([c, t]) => `${c.toLocaleString('en-US')} from ${t}`);
+    const parts = [[claude, 'Claude Code'], [n(() => copilotSources(home)), 'Copilot'], [n(() => codexSources(home)), 'Codex'], [n(() => antigravitySources(home)), 'Antigravity'], [n(() => cursorSources(home)), 'Cursor']].filter(([c]) => c > 0).map(([c, t]) => `${c.toLocaleString('en-US')} from ${t}`);
     return parts.length ? parts.join(', ') : 'none yet';
 }
 function hookReply(name, input, env) {
@@ -588,7 +610,7 @@ function hookReply(name, input, env) {
                 const ctx = [firstBlock, context, relay].filter(Boolean).join('\n');
                 return ctx || person ? reply(event, ctx, person) : '';
             };
-            const guide = fresh && process.env.COPILOT_PLUGIN_ROOT ? copilotGuide(process.env.COPILOT_PLUGIN_ROOT) : '';
+            const guide = fresh && process.env.COPILOT_PLUGIN_ROOT ? copilotGuide(process.env.COPILOT_PLUGIN_ROOT) : fresh && cursorHost ? CURSOR_GUIDE : '';
             // Where another session of this project stopped, read from its live chat file: the store may not hold it yet.
             // A team member: the start's sync may fetch a teammate's chat after this brief; the first prompts look for it.
             const sid = String(input.session_id ?? '');
@@ -657,6 +679,9 @@ function hookReply(name, input, env) {
                 return '';
             }
             const cmd = input.tool_input?.command;
+            // Cursor's transcript keeps no exit codes: record whether this run failed, for the archive to read.
+            if (cursorHost && typeof cmd === 'string' && typeof input.session_id === 'string' && input.session_id)
+                recordCursorRun(env.dir, input.session_id, { id: input.tool_use_id, command: cmd, error: input.hook_event_name === 'PostToolUseFailure' ? String(input.error_message ?? '') : undefined });
             if (typeof cmd !== 'string' || !cwd)
                 return '';
             const target = readTarget(cmd, cwd);

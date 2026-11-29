@@ -13,6 +13,7 @@ import { isForgotten, loadTombs } from "../privacy/tombstones.js";
 import { globMatch, isOff } from "./config.js";
 import { antigravityConverter, antigravitySources } from "./antigravity.js";
 import { codexConverter, codexSources } from "./codex.js";
+import { cursorConverter, cursorSources } from "./cursor.js";
 import { copilotConverter, copilotSources } from "./copilot.js";
 import { withLock } from "./lock.js";
 import { isMarked } from "./parts.js";
@@ -295,12 +296,13 @@ function archiveLocked(cfg, opts) {
         for (const c of found) {
             const st = statSync(c.path, { throwIfNoEntry: false });
             if (st)
-                sources.set(c.rel, { rel: c.rel, path: c.path, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, tool, convert: () => conv(c.id, c.cwd) });
+                sources.set(c.rel, { rel: c.rel, path: c.path, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, tool, convert: () => conv(c.id, c.cwd, cfg.memDir) });
         }
     };
     other('copilot', copilotSources(cfg.home), copilotConverter);
     other('codex', codexSources(cfg.home), codexConverter);
     other('antigravity', antigravitySources(cfg.home), antigravityConverter);
+    other('cursor', cursorSources(cfg.home), cursorConverter);
     const res = { seen: 0, archived: 0, remasked: 0, newer: 0, skipped: 0, excluded: 0, failed: [], failures: [], excludedChats: 0, off: 0, leftover: [], pruned: [], unparsed: [], bytes: 0 };
     if (cfg.off)
         return { ...res, off: sources.size };

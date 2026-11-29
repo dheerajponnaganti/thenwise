@@ -8,7 +8,7 @@
   <img alt="Node 22.16+" src="https://img.shields.io/badge/node-22.16%2B-56687A">
   <a href="LICENSE"><img alt="Licence Apache 2.0" src="https://img.shields.io/badge/licence-Apache%202.0-6B655B"></a>
   <br>
-  <img alt="Plugin for Claude Code, Copilot CLI, Codex and Antigravity" src="https://img.shields.io/badge/plugin-Claude%20Code%20%C2%B7%20Copilot%20CLI%20%C2%B7%20Codex%20%C2%B7%20Antigravity-8a7f6e">
+  <img alt="Plugin for Claude Code, Copilot CLI, Codex, Antigravity and Cursor" src="https://img.shields.io/badge/plugin-Claude%20Code%20%C2%B7%20Copilot%20CLI%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Cursor-8a7f6e">
   <img alt="Runs locally" src="https://img.shields.io/badge/runs-100%25%20local-B3361F">
   <a href="https://github.com/dheerajponnaganti/thenwise/actions/workflows/ci.yml"><img alt="CI status" src="https://github.com/dheerajponnaganti/thenwise/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://github.com/dheerajponnaganti/thenwise/discussions"><img alt="Questions welcome" src="https://img.shields.io/badge/questions-discussions-8a7f6e"></a>
@@ -19,7 +19,7 @@
 
 <br>
 
-**Thenwise gives Claude Code, Copilot CLI, Codex and Antigravity one local memory of your past chats, commits, pull requests and notes.**
+**Thenwise gives Claude Code, Copilot CLI, Codex, Antigravity and Cursor one local memory of your past chats, commits, pull requests and notes.**
 
 Your project lays down history every day. A chat settles a question. A commit lands. An idea fails on a Tuesday and nobody writes it down. Weeks later the reason is buried, and your agent starts from zero. Thenwise keeps every layer, dated and in order, and drills straight to the one that answers.
 
@@ -78,11 +78,22 @@ agy plugin install https://github.com/dheerajponnaganti/thenwise/tree/main/plugi
 ```
 
 </td></tr>
+<tr><th colspan="2">Cursor<br><sub>its CLI and its app</sub></th></tr>
+<tr><td colspan="2">
+
+```
+# Thenwise already in Claude Code? Cursor loads it on its own.
+# Otherwise, add the marketplace (once), then install Thenwise
+# from Cursor's plugins:
+cursor-agent plugin marketplace add https://github.com/dheerajponnaganti/thenwise
+```
+
+</td></tr>
 </table>
 
-On the first new session, Thenwise reads your past chats in the background and shows one line when it starts. Antigravity's CLI and its app both count. There is nothing else to set up.
+On the first new session, Thenwise reads your past chats in the background and shows one line when it starts. Antigravity's and Cursor's CLIs and apps all count. There is nothing else to set up.
 
-Cursor, Gemini CLI and OpenCode read the same memory with `npm install -g thenwise` and `thenwise connect cursor` (or `gemini`, `opencode`). Auto-update, sandboxes and the one-line install: [docs/install.md](docs/install.md).
+Gemini CLI and OpenCode read the same memory with `npm install -g thenwise` and `thenwise connect gemini` (or `opencode`). Auto-update, sandboxes and the one-line install: [docs/install.md](docs/install.md).
 
 ## What happens after you install
 
@@ -318,4 +329,4 @@ Found a security problem? Report it privately, as [SECURITY.md](SECURITY.md) des
 
 ---
 
-<p align="center"><b>Thenwise</b>: wise about then. <a href="https://thenwise.dev">thenwise.dev</a><br><sub>Apache 2.0 · see <code>LICENSE</code> · Claude Code, GitHub Copilot, Codex and Antigravity are trademarks of their owners; Thenwise is an independent project.</sub></p>
+<p align="center"><b>Thenwise</b>: wise about then. <a href="https://thenwise.dev">thenwise.dev</a><br><sub>Apache 2.0 · see <code>LICENSE</code> · Claude Code, GitHub Copilot, Codex, Antigravity and Cursor are trademarks of their owners; Thenwise is an independent project.</sub></p>

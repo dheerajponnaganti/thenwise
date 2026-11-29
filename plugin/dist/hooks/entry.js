@@ -41,7 +41,7 @@ export async function hookInput() {
     for await (const d of process.stdin)
         raw += d;
     try {
-        input = claudeHookInput(JSON.parse(raw || '{}'));
+        input = claudeHookInput(JSON.parse(raw.replace(/^\uFEFF/, '') || '{}'));
     }
     catch {
         input = {};
@@ -105,6 +105,8 @@ export function nothingToDo(name, i) {
     const cmd = i.tool_input?.command;
     if (typeof cmd !== 'string' || !i.cwd)
         return true;
+    if (typeof i.cursor_version === 'string')
+        return false; // every Cursor run is recorded
     const first = cmd.trim().split(/\s+/)[0].split('/').pop();
     const mayRead = READERS.test(first) && !/[|;&<>`$()\n]/.test(cmd);
     return !mayRead && !isTestRun(cmd) && !hasPlanFiles(String(i.cwd));

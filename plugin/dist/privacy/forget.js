@@ -12,6 +12,7 @@ import { headCwd } from "../hooks/handoff.js";
 import { takeLock } from "../ingest/lock.js";
 import { antigravityDirs, antigravitySources } from "../ingest/antigravity.js";
 import { codexDir, codexSources } from "../ingest/codex.js";
+import { cursorRunsFile, cursorSources } from "../ingest/cursor.js";
 import { copilotDir, copilotSources } from "../ingest/copilot.js";
 import { tighten } from "./perms.js";
 import { dropPrCache, ingest } from "../ingest/ingest.js";
@@ -69,7 +70,7 @@ function chatsOf(cfg) {
             }
         }
     }
-    for (const c of [...copilotSources(cfg.home), ...codexSources(cfg.home), ...antigravitySources(cfg.home)]) {
+    for (const c of [...copilotSources(cfg.home), ...codexSources(cfg.home), ...antigravitySources(cfg.home), ...cursorSources(cfg.home)]) {
         cwds.set(`${c.rel.split('/')[0]}/${c.id}`, c.cwd);
         add(c.rel.split('/')[0], c.id);
     }
@@ -196,6 +197,9 @@ export async function forget(cfg, target, opts = {}) {
             for (const f of existsSync(stateDir) ? readdirSync(stateDir) : [])
                 if (f.startsWith(own))
                     (rmSync(join(stateDir, f)), state++);
+            const runs = cursorRunsFile(cfg.memDir, id);
+            if (existsSync(runs))
+                (rmSync(runs), state++);
         }
         const db = join(cfg.memDir, 'graph.db');
         const before = countSessions(db);

@@ -45,9 +45,19 @@ Then open `/hooks` in Codex and trust Thenwise's hooks, so Codex starts the sync
 agy plugin install https://github.com/dheerajponnaganti/thenwise/tree/main/plugin
 ```
 
-## Cursor, Gemini CLI and OpenCode
+## Cursor
 
-They read the same memory through MCP, including what your team shared:
+Thenwise already in Claude Code? Cursor loads Claude Code's plugins when "Include Third-Party Plugins, Skills, and Other Configs" is on in its settings, so there is nothing to install. Otherwise, add the marketplace once and install Thenwise from Cursor's plugins:
+
+```bash
+cursor-agent plugin marketplace add https://github.com/dheerajponnaganti/thenwise
+```
+
+Both routes read Cursor's chats and run its hooks, in the CLI and in the app. `thenwise doctor` says when both are installed.
+
+## Gemini CLI and OpenCode
+
+They read the same memory through MCP, including what your team shared. Cursor can use this route too:
 
 ```bash
 npm install -g thenwise

@@ -1,7 +1,7 @@
 // `thenwise cost`: what the chats cost, from each tool's own running total. Tokens wherever a tool records them, dollars
 // only where it gives them (Claude Code); a tool that records none is named as such, never guessed. No model.
 import { local } from "./engine.js";
-const TOOLS = ['Claude Code', 'Codex', 'Copilot', 'Antigravity'];
+const TOOLS = ['Claude Code', 'Codex', 'Copilot', 'Antigravity', 'Cursor'];
 const TOKENS = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 const USD = (n) => `$${n.toFixed(2)}`;
 const empty = () => ({ chats: 0, costed: 0, priced: 0, usd: 0, input: 0, cached: 0, output: 0 });

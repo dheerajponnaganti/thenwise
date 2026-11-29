@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- File hints now carry only dead ends from what happened: a failed test, an edit that was undone, a revert, a closed PR, or one you marked. A dead end guessed from a reply's wording ("that didn't work") was often wrong, and the agent reads a file hint before it acts. Search and `thenwise tried` still find those guesses when you ask.
+- Antigravity now gets a file's history after it reads the file, and a test's history after it runs the test. Antigravity takes no text after a tool, so Thenwise hands it over at the agent's next step.
+
 ## 0.4.0
 
 - Thenwise now remembers Cursor chats. It reads the agent transcripts that Cursor's CLI and IDE agent write under `~/.cursor/projects/`, joins each chat to its folder, and keeps its prompts, replies, file reads, edits and commands.

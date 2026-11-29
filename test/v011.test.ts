@@ -70,10 +70,16 @@ test('R11-H5: the hint puts what happened first, then curated notes, commit deci
     entry('commit', 'commit:p:c2', '2026-10-05', 'Older change'),
   ].join('\n\n')
   const h = trimTrace(out, 'src/a.ts')
-  const order = ['undone edit to src/a.ts', 'decision:d1', 'decision: keep a single writer', 'last changed: commit:p:c3', 'dead end (phrase)'].map((x) => h.indexOf(x))
+  const order = ['undone edit to src/a.ts', 'decision:d1', 'decision: keep a single writer', 'last changed: commit:p:c3'].map((x) => h.indexOf(x))
   assert.ok(order.every((x) => x > 0), h)
   assert.deepEqual([...order].sort((a, b) => a - b), order)
+  assert.ok(!h.includes('dead end (phrase)'), 'a phrase match is about half right: the agent reads this hint before it acts')
   assert.ok(h.length < 600 * 4)
+})
+
+test('a file whose only dead end is a phrase match gets no hint from it', () => {
+  const out = `- [turn] turn:p\n   date: 2026-10-09   project: p   source: x\n   dead end (automatic, phrase): it did not work\n   | talk`
+  assert.equal(trimTrace(out, 'src/a.ts'), '')
 })
 
 test('R11-H4: thenwise deadend writes an active note that the next ingest gives to tried', () => {

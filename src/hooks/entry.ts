@@ -98,8 +98,12 @@ export function stopIdle(name: string, now = Date.now()): boolean {
 
 /** True when the hook has nothing to do: a Read hook for another tool, or a Bash command that prints no single file,
  * run in a folder with no plan files. Anything else goes on to the full hook, which decides exactly. */
+/** Hints Antigravity got after a tool, waiting for its next model call (it takes no text after a tool). */
+export const heldHints = (dir: string, session: string) => join(dir, 'hook-state', `${session.replace(/[^\w.-]/g, '_')}.held-hints`)
+const hintsHeld = (i: Record<string, any>) => !!process.env.ANTIGRAVITY_CONVERSATION_ID && typeof i.session_id === 'string' && existsSync(heldHints(resolveDataDir(), i.session_id))
+
 export function nothingToDo(name: string, i: Record<string, any>): boolean {
-  if (name === 'prompt') return !resumePending(i) && !syncToTell() && !latePending(i) && (typeof i.prompt !== 'string' || !asksAboutThePast(i.prompt))
+  if (name === 'prompt') return !resumePending(i) && !syncToTell() && !latePending(i) && !hintsHeld(i) && (typeof i.prompt !== 'string' || !asksAboutThePast(i.prompt))
   if (name === 'read') return i.tool_name !== 'Read' || typeof i.tool_input?.file_path !== 'string'
   if (name === 'stop' || name === 'stop-failure') return stopIdle(name)
   if (name !== 'post') return false

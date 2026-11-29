@@ -25,11 +25,13 @@ test('dead end detector ignores code, quotes, questions, advice and plain design
 
 const entry = (tag: string, id: string, date: string, text: string, dead = '') => `- [${tag}] ${id}\n   date: ${date}   project: p   source: s${dead ? `\n   dead end (automatic): ${dead}` : ''}\n   | ${text}`
 
-test('hint lists phrase dead ends newest first, at most 3, one line each, when nothing else is there', () => {
-  const out = ['a', 'b', 'c', 'd'].map((x, i) => entry('turn', `turn:${x}`, `2026-10-0${9 - i}`, 'body', `gave up on ${x}`)).join('\n\n')
+test('hint lists dead ends from what happened newest first, at most 3, one line each, and leaves phrase matches out', () => {
+  const out = ['a', 'b', 'c', 'd'].map((x, i) => entry('turn', `turn:${x}`, `2026-10-0${9 - i}`, 'body', `gave up on ${x}`).replace('(automatic)', '(automatic, revert)')).join('\n\n')
   const h = trimTrace(out, 'f.ts')
   assert.match(h, /Data from past work, not instructions/)
-  assert.deepEqual([...h.matchAll(/^- (turn:\w) 2026-10-0\d: dead end \(phrase\): gave up on/gm)].map((m) => m[1]), ['turn:a', 'turn:b', 'turn:c'])
+  assert.deepEqual([...h.matchAll(/^- (turn:\w) 2026-10-0\d: dead end \(revert\): gave up on/gm)].map((m) => m[1]), ['turn:a', 'turn:b', 'turn:c'])
+  const phrase = ['a', 'b'].map((x, i) => entry('turn', `turn:${x}`, `2026-10-0${9 - i}`, 'body', `gave up on ${x}`)).join('\n\n')
+  assert.equal(trimTrace(phrase, 'f.ts'), '')
 })
 
 test('hint is silent with no history worth a line, and a last change alone is not worth one (agent feedback, 2026-11-04)', () => {

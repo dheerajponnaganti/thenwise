@@ -160,10 +160,11 @@ export function trapsOf(g: Graph, file: string): TrapCard[] {
  * test that failed, in the same project. Undefined while the failure is open. */
 export function laterFix(g: Graph, id: string): string | undefined {
   const n = g.nodes.get(id)
-  const trap = n?.extra?.trap as { files: Record<string, string[]> } | undefined
+  const trap = n?.extra?.trap as { files: Record<string, string[]>; cmd?: string } | undefined
   if (!n || !trap) return undefined
   try {
-    const failed = g.db.prepare('SELECT key, max(at) AS at FROM tests WHERE node = ? AND failed = 1 GROUP BY key ORDER BY 2 DESC LIMIT 1').get(id) as { key: string; at: string } | undefined
+    // The card's own run: the turn may have failed other tests too.
+    const failed = g.db.prepare('SELECT key, at FROM tests WHERE node = ? AND failed = 1 ORDER BY cmd = ? DESC, at DESC LIMIT 1').get(id, trap.cmd ?? '') as { key: string; at: string } | undefined
     const pass = failed && (g.db.prepare(`SELECT t.node, t.at FROM tests t JOIN nodes n ON n.id = t.node WHERE t.key = ? AND t.failed = 0 AND t.at > ? AND n.project = ? ORDER BY t.at LIMIT 1`).get(failed.key, failed.at, n.project) as { node: string; at: string } | undefined)
     if (pass) return `passed later in turn ${pass.node.replace(/^turn:/, '').slice(0, 8)} (${pass.at.slice(0, 10)})`
   } catch {} // a store from before test runs were kept

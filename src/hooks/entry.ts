@@ -104,10 +104,14 @@ export function stopIdle(name: string, now = Date.now()): boolean {
 export const heldHints = (dir: string, session: string) => join(dir, 'hook-state', `${session.replace(/[^\w.-]/g, '_')}.held-hints`)
 const hintsHeld = (i: Record<string, any>) => !!process.env.ANTIGRAVITY_CONVERSATION_ID && typeof i.session_id === 'string' && existsSync(heldHints(resolveDataDir(), i.session_id))
 
+/** The trap tests a session should run before it stops, noted by the pre-edit hook. */
+export const probesFile = (dir: string, session: string) => join(dir, 'hook-state', `${session.replace(/[^\w.-]/g, '_')}.probes`)
+const probePending = (i: Record<string, any>) => typeof i.session_id === 'string' && existsSync(probesFile(resolveDataDir(), i.session_id)) && !existsSync(`${probesFile(resolveDataDir(), i.session_id)}.asked`)
+
 export function nothingToDo(name: string, i: Record<string, any>): boolean {
   if (name === 'prompt') return !resumePending(i) && !syncToTell() && !latePending(i) && !hintsHeld(i) && (typeof i.prompt !== 'string' || !asksAboutThePast(i.prompt))
   if (name === 'read') return i.tool_name !== 'Read' || typeof i.tool_input?.file_path !== 'string'
-  if (name === 'stop' || name === 'stop-failure') return stopIdle(name)
+  if (name === 'stop' || name === 'stop-failure') return stopIdle(name) && !(name === 'stop' && probePending(i))
   if (name !== 'post') return false
   if (i.tool_name !== 'Bash') {
     // An edit only matters when it touches a plan file, and that is a name check.

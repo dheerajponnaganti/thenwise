@@ -23,7 +23,7 @@ import { checkoutTop, real, repoRoot } from '../ingest/repos.ts'
 import { parseSession } from '../ingest/transcript.ts'
 import { tighten } from '../privacy/perms.ts'
 import { activeProjects, loadShares } from '../teams/chats.ts'
-import { asksAboutThePast, compactedMark, heldHints, lateMark, pointerQuery, READERS, resumePending, STOP_SYNC_MS, stopIdle, stopStamp } from './entry.ts'
+import { asksAboutThePast, compactedMark, heldHints, lateMark, pointerQuery, probesFile, READERS, resumePending, STOP_SYNC_MS, stopIdle, stopStamp } from './entry.ts'
 import { factLines, handoffBlock, liveLines, recordAgent } from './handoff.ts'
 import { progressLine, readProgress, readTold, running, writeProgress, writeTold } from '../core/progress.ts'
 import { addedLine, addNews, forHost, noticeLevel, readSent, recordSent, shows, takeNews } from '../core/notices.ts'
@@ -348,6 +348,36 @@ export function markSeen(env: HookEnv, session: string, agent: unknown, file: st
   appendFileSync(statePath(env, session, agent), `${file.replace(/\n/g, ' ')}\n`, { mode: 0o600 })
 }
 
+/** Before the agent stops: it edited files whose fixes left tests, so it runs them once, to show it did not bring a removed
+ * approach back. One reminder per session; Claude Code and Codex take it as a block, Cursor as a follow-up message. */
+function stopProbe(env: HookEnv, input: Record<string, any>): string {
+  const sid = input.session_id
+  if (typeof sid !== 'string' || input.stop_hook_active === true || process.env.COPILOT_PLUGIN_ROOT || process.env.ANTIGRAVITY_CONVERSATION_ID) return ''
+  const done = `${probesFile(env.dir, sid)}.asked`
+  let text = ''
+  try {
+    if (existsSync(done)) return ''
+    text = readFileSync(probesFile(env.dir, sid), 'utf8')
+  } catch {
+    return ''
+  }
+  const seen = new Map<string, { file: string; sha: string; title: string; tests: string[] }>()
+  for (const l of text.split('\n')) {
+    try {
+      const r = JSON.parse(l) as { file: string; fixes: { sha: string; title: string; tests: string[] }[] }
+      for (const f of r.fixes) seen.set(f.sha, { file: r.file, ...f })
+    } catch {} // an empty or torn line
+  }
+  if (!seen.size) return ''
+  writeFileSync(done, '', { mode: 0o600 })
+  const fixes = [...seen.values()].slice(0, 3)
+  const tests = [...new Set(fixes.flatMap((f) => f.tests))]
+  const reason = `Thenwise: before you finish, run ${tests.map((t) => `\`${t}\``).join(', ')}. You edited ${[...new Set(fixes.map((f) => f.file))].join(', ')}, where ${fixes.map((f) => `fix ${f.sha} ("${f.title}")`).join(' and ')} removed an approach that failed; these tests show it did not come back. If they pass, you are done.`
+  log(env, `stop probe: ${fixes.map((f) => f.sha).join(', ')}`, 'info', 'stop_probe')
+
+  return cursorHost ? JSON.stringify({ followup_message: reason }) : JSON.stringify({ decision: 'block', reason })
+}
+
 /** The deny a pre-edit hook gives, in each tool's own shape. The reason is what the agent reads. */
 function deny(reason: string): string {
   if (cursorHost) return JSON.stringify({ permission: 'deny', agent_message: reason, user_message: 'Thenwise held an edit that puts back what a fix removed.' })
@@ -362,7 +392,7 @@ function deny(reason: string): string {
 function trapCheck(env: HookEnv, input: Record<string, any>, file: string, added: string[]): string {
   const sid = input.session_id
   const want = new Set(added.map(normLine).filter((l) => l.length >= 12))
-  if (typeof sid !== 'string' || !want.size || !existsSync(join(env.dir, 'graph.db'))) return ''
+  if (typeof sid !== 'string' || !existsSync(join(env.dir, 'graph.db'))) return ''
   const cwd = String(input.cwd ?? '')
   const state = join(env.dir, 'hook-state')
   const key = `${sid}.traps.${createHash('sha1').update(file).digest('hex').slice(0, 12)}`.replace(/[^\w.-]/g, '_')
@@ -380,6 +410,9 @@ function trapCheck(env: HookEnv, input: Record<string, any>, file: string, added
       return ''
     }
   }
+  // A file whose fixes left tests: the agent runs them before it stops (see stopProbe).
+  const tested = (cards ?? []).filter((c) => c.tests.length)
+  if (tested.length) appendFileSync(probesFile(env.dir, sid), `${JSON.stringify({ file: shortPath(file, cwd), fixes: tested.slice(0, 2).map((c) => ({ sha: c.sha, title: c.title, tests: c.tests.slice(0, 3) })) })}\n`, { mode: 0o600 })
   for (const c of cards ?? []) {
     const hit = c.lines.find((l) => want.has(normLine(l)))
     if (!hit) continue
@@ -643,6 +676,8 @@ function hookReply(name: string, input: Record<string, any>, env: HookEnv): stri
       return startSync(env) ?? '' // copy the chat before Claude Code's cleanup can delete it
     }
     if (name === 'stop' || name === 'stop-failure') {
+      const probe = name === 'stop' ? stopProbe(env, input) : ''
+      if (probe) return probe
       // A team member's chat reaches the team while it is fresh: after a reply at most every 10 minutes, at once after a cut.
       // Only in a project whose chats this person shares (config or `team share-chats`, not paused): elsewhere there is nothing to send.
       const root = cwd ? repoRoot(cwd) : undefined

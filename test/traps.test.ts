@@ -74,6 +74,12 @@ test('an edit that puts back a line a fix removed is held once, with the fix and
   assert.match(first.hookSpecificOutput.permissionDecisionReason, new RegExp(`fix ${fix.slice(0, 7)} .*was held as a read.*test/guard\\.test\\.ts.*say why in one line`))
   assert.ok(!runHook('plan', edit('s1', back), env).includes('deny'), 'the same edit again goes through')
   assert.ok(!runHook('plan', edit('s2', 'export const held = (cmd: string) => reads(cmd).includes(".env")'), env).includes('deny'), 'an edit that keeps the fix is not held')
+  // Before it stops, the session that edited the file is asked once to run the fix's tests.
+  const stop = JSON.parse(runHook('stop', { session_id: 's1', cwd: dir, hook_event_name: 'Stop' }, env))
+  assert.equal(stop.decision, 'block')
+  assert.match(stop.reason, /run `test\/guard\.test\.ts`.*src\/guard\.ts.*fix [0-9a-f]{7}/)
+  assert.equal(runHook('stop', { session_id: 's1', cwd: dir, hook_event_name: 'Stop' }, env), '', 'once per session')
+  assert.equal(runHook('stop', { session_id: 's9', cwd: dir, hook_event_name: 'Stop' }, env), '', 'a session that edited nothing guarded stops at once')
   // Cursor: the same check, in Cursor's shape.
   const cursor = claudeHookInput({ conversation_id: 'c1', session_id: 'c1', hook_event_name: 'preToolUse', cursor_version: '3.32.10', workspace_roots: [dir], tool_name: 'Write', tool_input: { path: join(dir, 'src/guard.ts'), contents: `${back}\n` }, tool_use_id: 'u1' })
   const held = JSON.parse(runHook('plan', cursor, env))

@@ -42,7 +42,7 @@ test('R11-H1: an edit put back three turns later is an undone dead end, naming b
 test('R11-H2 R11-B2: tests that fail after an edit, then work on another file, is a failed-test dead end; a failure alone is not', () => {
   const p = part(chat('f', [{ prompt: 'change a', edits: [['/x/p/src/a.ts', 'x', 'y']], test: 'fail' }, { prompt: 'try b instead', edits: [['/x/p/src/b.ts', 'p', 'q']] }]), 'f')
   assert.equal(turnOf(p, 'f-1').extra.deadEndKind, 'failed-test')
-  assert.match(String(turnOf(p, 'f-1').extra.deadEnd), /tests failed \(npm test\) after editing src\/a\.ts for "change a"; moved on to src\/b\.ts/)
+  assert.match(String(turnOf(p, 'f-1').extra.deadEnd), /tests failed \(npm test: 1 failing\) after editing src\/a\.ts for "change a"; moved on to src\/b\.ts/)
   const quiet = part(chat('g', [{ prompt: 'change a', edits: [['/x/p/src/a.ts', 'x', 'y']], test: 'fail' }, { prompt: 'explain the failure' }]), 'g')
   assert.ok(quiet.nodes.every((n) => !n.extra.deadEnd))
   const fixed = part(chat('k', [{ prompt: 'change a', edits: [['/x/p/src/a.ts', 'x', 'y']], test: 'fail' }, { prompt: 'fix a', edits: [['/x/p/src/a.ts', 'y', 'z']], test: 'pass' }, { prompt: 'now b', edits: [['/x/p/src/b.ts', 'p', 'q']] }]), 'k')

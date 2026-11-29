@@ -67,7 +67,7 @@ test('a test run keeps its command and its result', () => {
     assistant('a1', '2026-11-03T10:00:05Z', [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'node --test test/cache.test.ts' } }]),
     user('r1', '2026-11-03T10:00:09Z', [{ type: 'tool_result', tool_use_id: 't1', content: 'fail 1', is_error: true }]),
   ], 's1', '/home/u')
-  assert.deepEqual(s.turns[0]!.tests, [{ at: '2026-11-03T10:00:05Z', failed: true, cmd: 'node --test test/cache.test.ts' }])
+  assert.deepEqual(s.turns[0]!.tests, [{ at: '2026-11-03T10:00:05Z', failed: true, cmd: 'node --test test/cache.test.ts', error: 'fail 1' }])
 })
 
 test('Copilot: an abort and a shutdown on an error stop the turn the same way', () => {

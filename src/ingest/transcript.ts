@@ -9,6 +9,14 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 
 import { normPath } from '../core/vault-index.ts'
 
+/** The first line of a failed run that says what went wrong, for a dead end's text: an assertion, an error or a failing test. */
+export function errorLine(out: string): string | undefined {
+  const lines = out.split('\n').map((l) => l.trim()).filter(Boolean)
+  const hit = lines.find((l) => /\b(?:AssertionError|Error|expected|assert|FAIL(?:ED)?|failing|not ok|✖)\b/i.test(l) && /[A-Za-z]{3}/.test(l) && !/^at\s/.test(l))
+
+  return hit ? hit.replace(/\s+/g, ' ').slice(0, 160) : undefined
+}
+
 /** The lines an edit brings in that were not there before, long enough to name an approach: what a trap card keeps when the
  * edit turns out to be a dead end. At most six. */
 export function addedLines(before: unknown, after: unknown): string[] {
@@ -33,7 +41,7 @@ export interface Turn {
   /** Each file change as hashes of the text before and after (no text kept), in order: an undo shows as a hash coming back. */
   changes: { file: string; oldHash: string; newHash: string; at: string; added?: string[] }[]
   /** Each test run, its command (cut to 200 characters) and whether it failed. */
-  tests: { at: string; failed: boolean; cmd?: string }[]
+  tests: { at: string; failed: boolean; cmd?: string; error?: string }[]
   /** The tool stopped this turn: a usage or rate limit, or an API error. Its text is not part of the reply. */
   cutOff?: { at: string; text: string }
 }
@@ -340,7 +348,8 @@ export function parseSession(text: string | Iterable<string>, id: string, home: 
           const out = textOf(b.content)
           // A nonzero exit is the tests' only when no later command in their && chain shows it ran.
           const passed = !!hit.proof?.every((after) => after.some((k) => RAN[k].test(out)))
-          if (hit.cmd) hit.turn.tests.push({ at: hit.at ?? hit.turn.at, failed: b.is_error === true && !passed, cmd: hit.cmd })
+          const failed = b.is_error === true && !passed
+          if (hit.cmd) hit.turn.tests.push({ at: hit.at ?? hit.turn.at, failed, cmd: hit.cmd, ...(failed && errorLine(out) ? { error: errorLine(out) } : {}) })
           if (hit.kind === 'agent') {
             const report = agentReport(out).slice(0, 8000) // a subagent's report to the turn that asked
             if (report) (hit.turn.reply.push(report), hit.turn.agentReports.push(report))

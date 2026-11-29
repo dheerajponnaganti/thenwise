@@ -119,7 +119,7 @@ test('a failed edit in a session leaves a trap card: the lines it brought in and
     assert.equal(cards.length, 1, JSON.stringify(cards))
     assert.deepEqual(cards[0]!.lines, ['export const held = (cmd: string) => cmd.includes(".env") && isReadCommand(cmd)'])
     assert.deepEqual(cards[0]!.tests, ['npm test'])
-    assert.match(cards[0]!.why, /tests failed \(npm test\) after editing .*guard\.ts/)
+    assert.match(cards[0]!.why, /tests failed \(npm test: 1 failing: cat > \.env is a write\) after editing .*guard\.ts/, 'the dead end says why it failed')
   } finally {
     w.destroy()
   }

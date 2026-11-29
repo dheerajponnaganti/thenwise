@@ -54,3 +54,29 @@ test('the meter counts a fix as undone when a later commit puts a removed line b
   const back = commit(dir, { 'src/guard.ts': 'export const held = (cmd: string) => cmd.includes(".env") && isReadCommand(cmd)\n' }, 'Simplify the guard')
   assert.deepEqual(fixRegressions(new Graph(db0)).map((f) => [f.later, f.back]), [[1, [back.slice(0, 7)]]])
 })
+
+test('an edit that puts back a line a fix removed is held once, with the fix and its reason; the same edit again goes through', async () => {
+  const { runHook } = await import('../src/hooks/hook.ts')
+  const { claudeHookInput } = await import('../src/ingest/copilot.ts')
+  const { dir, fix } = repo()
+  const store = tempDir()
+  const db0 = writeGraph(store)
+  const db = new DatabaseSync(db0)
+  db.exec('CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)')
+  db.prepare("INSERT OR REPLACE INTO meta VALUES ('repo_ids', ?)").run(JSON.stringify({ [dir]: ['github.com/o/guard'] }))
+  db.prepare("INSERT INTO nodes VALUES (?, 'commit', ?, ?, '2026-10-20T00:00:00Z', '', 'r', ?, ?)").run(`commit:r:${fix}`, 'Guard: writing a secret file is not reading it (#52)', 'Guard: writing a secret file is not reading it\n\ncat > .env was held as a read, so a script could not run.', dir, JSON.stringify({ sha: fix, trap: { files: { 'src/guard.ts': ['export const held = (cmd: string) => cmd.includes(".env") && isReadCommand(cmd)'] }, tests: ['test/guard.test.ts'] } }))
+  db.close()
+  const env = { dir: store, cli: join(process.cwd(), 'src/cli.ts') }
+  const edit = (session: string, line: string) => ({ session_id: session, cwd: dir, tool_name: 'Edit', tool_input: { file_path: join(dir, 'src/guard.ts'), old_string: 'x', new_string: `${line}\n` } })
+  const back = 'export const held = (cmd: string) => cmd.includes(".env") && isReadCommand(cmd)'
+  const first = JSON.parse(runHook('plan', edit('s1', back), env))
+  assert.equal(first.hookSpecificOutput.permissionDecision, 'deny')
+  assert.match(first.hookSpecificOutput.permissionDecisionReason, new RegExp(`fix ${fix.slice(0, 7)} .*was held as a read.*test/guard\\.test\\.ts.*say why in one line`))
+  assert.ok(!runHook('plan', edit('s1', back), env).includes('deny'), 'the same edit again goes through')
+  assert.ok(!runHook('plan', edit('s2', 'export const held = (cmd: string) => reads(cmd).includes(".env")'), env).includes('deny'), 'an edit that keeps the fix is not held')
+  // Cursor: the same check, in Cursor's shape.
+  const cursor = claudeHookInput({ conversation_id: 'c1', session_id: 'c1', hook_event_name: 'preToolUse', cursor_version: '3.32.10', workspace_roots: [dir], tool_name: 'Write', tool_input: { path: join(dir, 'src/guard.ts'), contents: `${back}\n` }, tool_use_id: 'u1' })
+  const held = JSON.parse(runHook('plan', cursor, env))
+  assert.equal(held.permission, 'deny')
+  assert.match(held.agent_message, /was held as a read/)
+})

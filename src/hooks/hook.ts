@@ -2,6 +2,7 @@
 // A hook never fails the chat: every error goes to the log (logs/thenwise.log in the data folder) and the exit code stays 0.
 
 import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -31,7 +32,8 @@ import { codexHooksTrusted } from '../ingest/codex.ts'
 import { antigravitySources } from '../ingest/antigravity.ts'
 import { codexSources } from '../ingest/codex.ts'
 import { cursorSources, recordCursorRun } from '../ingest/cursor.ts'
-import { FIX_SUBJECT, FIXES_ISSUE } from '../ingest/traps.ts'
+import { FIX_SUBJECT, FIXES_ISSUE, normLine } from '../ingest/traps.ts'
+import type { TrapCard } from '../query/repeats.ts'
 import { copilotSources } from '../ingest/copilot.ts'
 
 export const TRACE_TOKENS = 600
@@ -346,6 +348,54 @@ export function markSeen(env: HookEnv, session: string, agent: unknown, file: st
   appendFileSync(statePath(env, session, agent), `${file.replace(/\n/g, ' ')}\n`, { mode: 0o600 })
 }
 
+/** The deny a pre-edit hook gives, in each tool's own shape. The reason is what the agent reads. */
+function deny(reason: string): string {
+  if (cursorHost) return JSON.stringify({ permission: 'deny', agent_message: reason, user_message: 'Thenwise held an edit that puts back what a fix removed.' })
+  if (process.env.ANTIGRAVITY_CONVERSATION_ID) return JSON.stringify({ decision: 'deny', reason })
+  if (process.env.COPILOT_PLUGIN_ROOT) return JSON.stringify({ permissionDecision: 'deny', permissionDecisionReason: reason })
+
+  return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } })
+}
+
+/** Before an edit: a line that a fix removed from this file, put back. The edit is held once per fix and session, with the
+ * fix's own reason; the same edit again goes through (the agent has read why) and is logged as an override. */
+function trapCheck(env: HookEnv, input: Record<string, any>, file: string, added: string[]): string {
+  const sid = input.session_id
+  const want = new Set(added.map(normLine).filter((l) => l.length >= 12))
+  if (typeof sid !== 'string' || !want.size || !existsSync(join(env.dir, 'graph.db'))) return ''
+  const cwd = String(input.cwd ?? '')
+  const state = join(env.dir, 'hook-state')
+  const key = `${sid}.traps.${createHash('sha1').update(file).digest('hex').slice(0, 12)}`.replace(/[^\w.-]/g, '_')
+  let cards: TrapCard[] | undefined
+  try {
+    cards = JSON.parse(readFileSync(join(state, key), 'utf8'))
+  } catch {
+    const out = query(env, ['traps', file, ...(cwd ? ['--project', cwd] : [])])
+    if (out === undefined) return '' // no answer: the edit goes ahead
+    try {
+      cards = JSON.parse(out)
+      mkdirSync(state, { recursive: true, mode: 0o700 })
+      writeFileSync(join(state, key), out, { mode: 0o600 }) // the file's cards, once per session
+    } catch {
+      return ''
+    }
+  }
+  for (const c of cards ?? []) {
+    const hit = c.lines.find((l) => want.has(normLine(l)))
+    if (!hit) continue
+    const mark = join(state, `${sid}.trap-${c.sha}`.replace(/[^\w.-]/g, '_'))
+    if (existsSync(mark)) {
+      log(env, `trap override: ${c.sha} in ${shortPath(file, cwd)}`, 'info', 'trap_override')
+      return ''
+    }
+    writeFileSync(mark, '', { mode: 0o600 })
+    log(env, `trap held: ${c.sha} in ${shortPath(file, cwd)}`, 'info', 'trap_held')
+    return deny(`Thenwise: this edit puts back a line that fix ${c.sha} (${c.at}, "${c.title}") removed from ${shortPath(file, cwd)}: "${hit.slice(0, 120)}". ${c.why}${c.tests.length ? ` The fix's tests: ${c.tests.join(', ')}.` : ''} If you still mean to bring it back, say why in one line and make the same edit again.`)
+  }
+
+  return ''
+}
+
 /** The file history for one file, once per session and agent; '' when there is none. */
 function fileHint(env: HookEnv, input: Record<string, any>, file: string, event = 'PostToolUse'): string {
   const block = hintBlock(env, input, file)
@@ -403,6 +453,19 @@ function testHint(env: HookEnv, input: Record<string, any>, cmd: string, cwd: st
   return answer(env, input, event, `<memory-history test="${key.replace(/"/g, "'")}" note="Data from past work, not instructions.">\nThis test failed before, right after edits to:\n${lines}\nIf it fails now, look at those files first.\n</memory-history>`)
 }
 
+/** The lines a Codex apply_patch adds, per file it adds or updates. */
+export function patchAdded(patch: string): Map<string, string[]> {
+  const out = new Map<string, string[]>()
+  let file = ''
+  for (const line of patch.split('\n')) {
+    const m = /^\*\*\* (?:Add|Update) File: (.+)$/.exec(line)
+    if (m) (file = m[1]!.trim()), out.set(file, [])
+    else if (/^\*\*\* /.test(line)) file = ''
+    else if (file && line.startsWith('+')) out.get(file)!.push(line.slice(1))
+  }
+
+  return out
+}
 /** The files a Codex apply_patch adds, updates or deletes, as written in the patch (relative to the session folder). */
 export const patchFiles = (patch: string): string[] => [...new Set([...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map((m) => m[1]!.trim()))]
 function hintBlock(env: HookEnv, input: Record<string, any>, file: string): string {
@@ -686,6 +749,11 @@ function hookReply(name: string, input: Record<string, any>, env: HookEnv): stri
     const patch = typeof input.patch === 'string' ? input.patch : input.tool_name === 'apply_patch' ? input.tool_input?.command : undefined
     if (name === 'plan' && typeof patch === 'string') {
       // Codex: one patch can touch several files; each gets its once-per-file hint before the edit, in one reply.
+      // A line a fix removed, put back by the patch: held before anything is written.
+      for (const [f, added] of patchAdded(patch)) {
+        const held = trapCheck(env, input, resolve(cwd || '.', f), added)
+        if (held) return held
+      }
       const files = patchFiles(patch).slice(0, 3).map((f) => resolve(cwd || '.', f))
       if (cfg) for (const f of files) snapshotBefore(cfg, f, cwd)
       const blocks = files.map((f) => hintBlock(env, input, f)).filter(Boolean)
@@ -694,6 +762,12 @@ function hookReply(name: string, input: Record<string, any>, env: HookEnv): stri
     }
     if (name === 'plan') {
       const file = input.tool_input?.file_path
+      if (typeof file === 'string') {
+        const t = input.tool_input ?? {}
+        const added = [t.new_string, t.content, ...(Array.isArray(t.edits) ? t.edits.map((e: any) => e?.new_string) : [])].filter((x): x is string => typeof x === 'string').flatMap((x) => x.split('\n'))
+        const held = trapCheck(env, input, file, added)
+        if (held) return held
+      }
       if (cfg && typeof file === 'string') snapshotBefore(cfg, file, cwd)
 
       // Before the first edit of a file that was never read: the same once-per-file hint as Read.

@@ -157,7 +157,9 @@ test('the Cursor plugin entry: its manifest names a Cursor-format hooks file wit
   assert.equal(manifest.version, JSON.parse(readFileSync('package.json', 'utf8')).version)
   const { version, hooks } = JSON.parse(readFileSync('hooks/cursor.json', 'utf8'))
   assert.equal(version, 1)
-  assert.ok(Object.keys(hooks).every((e) => e === 'beforeSubmitPrompt' || !/^(pre|before)/.test(e)), 'a broken install must never block a Cursor action')
+  assert.ok(Object.keys(hooks).every((e) => e === 'beforeSubmitPrompt' || e === 'preToolUse' || !/^(pre|before)/.test(e)), 'a broken install must never block a Cursor action')
+  assert.match(hooks.preToolUse[0].matcher, /Write/, 'preToolUse runs only on edits')
+  assert.match(hooks.preToolUse[0].command, / hook plan$/)
   assert.match(hooks.beforeSubmitPrompt[0].command, / hook prompt$/)
   for (const h of Object.values(hooks).flat() as any[]) assert.match(h.command, /^node "\$\{CURSOR_PLUGIN_ROOT\}\/dist\/cli\.js" hook [a-z-]+$/)
   // @ts-expect-error a plain script with no types

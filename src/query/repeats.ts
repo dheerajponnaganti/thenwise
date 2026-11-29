@@ -94,3 +94,23 @@ export function fixRegressions(g: Graph, since = 0) {
 
   return out
 }
+
+export interface TrapCard { id: string; sha: string; at: string; title: string; why: string; lines: string[]; tests: string[] }
+/** The trap cards of one file: fixes that removed lines from it, in any checkout of its repo, newest first. */
+export function trapsOf(g: Graph, file: string): TrapCard[] {
+  const at = g.anchorOf(file)
+  const rel = at.includes(':') ? at.slice(at.indexOf(':') + 1) : ''
+  if (!rel) return []
+  const rows = g.db.prepare(`SELECT id, title, text, at, source, extra FROM nodes WHERE kind = 'commit' AND extra LIKE ? ORDER BY at DESC`).all(`%"trap"%${JSON.stringify(rel).slice(1, -1).replace(/[\\%_]/g, '\\$&')}%`) as { id: string; title: string; text: string; at: string; source: string; extra: string }[]
+  const out: TrapCard[] = []
+  for (const r of rows) {
+    const trap = JSON.parse(r.extra).trap as { files: Record<string, string[]>; tests: string[] } | undefined
+    const lines = trap?.files[rel]
+    if (!lines || g.anchorOf(`${r.source}/${rel}`) !== at) continue
+    const subject = r.title.replace(/ \(#\d+\)$/, '').trim()
+    const body = r.text.split('\n').filter((l) => l.trim() && l.trim() !== subject && l.trim() !== r.title.trim()).join(' ').replace(/\s+/g, ' ')
+    out.push({ id: r.id, sha: r.id.split(':').pop()!.slice(0, 7), at: r.at.slice(0, 10), title: r.title, why: /^(.+?[.!?])(?=\s|$)/.exec(body)?.[1] ?? body.slice(0, 200), lines, tests: trap!.tests })
+  }
+
+  return out
+}

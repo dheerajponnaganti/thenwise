@@ -320,7 +320,7 @@ if (cmd === 'team' || cmd === 'share' || cmd === 'unshare') {
   process.exit(await teamMain(process.argv.slice(2), flag))
 }
 
-const QUERY = ['search', 'current', 'why', 'tried', 'asof', 'trace', 'resume', 'digest', 'path', 'get', 'tests', 'cost', 'repeats']
+const QUERY = ['search', 'current', 'why', 'tried', 'asof', 'trace', 'resume', 'digest', 'path', 'get', 'tests', 'cost', 'repeats', 'traps']
 if (cmd && QUERY.includes(cmd)) {
   process.env.THENWISE_CLI_VERBS = '1' // a person reads this: name the CLI commands, not the MCP tools
   const { loadConfig, offCheck } = await import('./ingest/config.ts')
@@ -386,7 +386,8 @@ if (cmd && QUERY.includes(cmd)) {
     const since = flag('since') ? sinceOf(flag('since')!) : 0
     if (Number.isNaN(since)) (console.error(`--since needs 24h, 7d or a date such as 2026-11-01, found ${flag('since')}`), process.exit(2))
     console.log((await import('./query/repeats.ts')).repeatsReport(g, since))
-  } else if (cmd === 'get') console.log(c.get(g, q))
+  } else if (cmd === 'traps') console.log(JSON.stringify((await import('./query/repeats.ts')).trapsOf(g, resolve(xp(flag('project')) ?? process.cwd(), q))))
+  else if (cmd === 'get') console.log(c.get(g, q))
   else if (cmd === 'tests') console.log(c.testHistory(g, (await import('./ingest/facts.ts')).testKey(q, resolve(xp(leadFlag('project')) ?? process.cwd()))) || `no failed run of "${q}" with an edit before it is recorded`)
   else if (cmd === 'asof' && process.argv.includes('--checkout')) {
     console.log((await import('./query/checkout.ts')).checkout(g, args[0]!, cfg.memDir))

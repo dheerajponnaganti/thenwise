@@ -157,7 +157,8 @@ test('the Cursor plugin entry: its manifest names a Cursor-format hooks file wit
   assert.equal(manifest.version, JSON.parse(readFileSync('package.json', 'utf8')).version)
   const { version, hooks } = JSON.parse(readFileSync('hooks/cursor.json', 'utf8'))
   assert.equal(version, 1)
-  assert.ok(Object.keys(hooks).every((e) => !/^(pre|before)/.test(e)), 'a broken install must never block a Cursor action')
+  assert.ok(Object.keys(hooks).every((e) => e === 'beforeSubmitPrompt' || !/^(pre|before)/.test(e)), 'a broken install must never block a Cursor action')
+  assert.match(hooks.beforeSubmitPrompt[0].command, / hook prompt$/)
   for (const h of Object.values(hooks).flat() as any[]) assert.match(h.command, /^node "\$\{CURSOR_PLUGIN_ROOT\}\/dist\/cli\.js" hook [a-z-]+$/)
   // @ts-expect-error a plain script with no types
   const { PLUGIN_FILES } = await import('../scripts/plugin-folder.mjs')
@@ -204,4 +205,17 @@ test('a Cursor shell run that failed reads as a failed test: the hook records it
   assert.match(results[0].content, /AssertionError/)
   const s = parseSession(lines, 'cur-1', dir)
   assert.deepEqual(s.turns[0]!.tests.map((t) => t.failed), [true, false])
+})
+
+test('a Cursor prompt about past work gets memory pointers once, though two installs both run the prompt hook', async () => {
+  const { runHook } = await import('../src/hooks/hook.ts')
+  const { tempDir, writeGraph } = await import('./mcp-fixture.ts')
+  const dir = tempDir()
+  writeGraph(dir)
+  const env = { dir, cli }
+  const ask = (gen: string) => runHook('prompt', claudeHookInput(cursorPayload('beforeSubmitPrompt', { workspace_roots: ['/x/p'], generation_id: gen, prompt: 'why did we move the cache to shards?' })), env)
+  const first = ask('gen-1')
+  assert.match(JSON.parse(first).additional_context, /<memory-pointers/)
+  assert.equal(ask('gen-1'), '', 'the second install says nothing for the same prompt')
+  assert.match(JSON.parse(ask('gen-2')).additional_context, /<memory-pointers/, 'the next prompt is answered again')
 })

@@ -7,6 +7,12 @@
         "timeout": 5
       }
     ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "node \"${CURSOR_PLUGIN_ROOT}/dist/cli.js\" hook prompt",
+        "timeout": 5
+      }
+    ],
     "postToolUse": [
       {
         "matcher": "^Read$",

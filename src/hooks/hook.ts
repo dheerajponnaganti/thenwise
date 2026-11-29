@@ -414,13 +414,15 @@ function resumeAfterCompact(env: HookEnv, cwd: string, graph: string, tail: stri
 export function runHook(name: string, input: Record<string, any>, env: HookEnv): string {
   cursorHost = typeof input.cursor_version === 'string'
   const sid = input.session_id ?? input.sessionId
-  // Two Thenwise installs in Cursor (Claude Code's, imported, and Cursor's own) both run every hook: one start per session.
-  if (cursorHost && name === 'session-start' && typeof sid === 'string' && sid) {
+  // Two Thenwise installs in Cursor (Claude Code's, imported, and Cursor's own) both run every hook: each event is answered
+  // once, by its prompt or tool call id. A session's start and end happen once, so they need no id.
+  const event = name === 'session-start' || name === 'session-end' ? '-' : (input.tool_use_id ?? input.generation_id)
+  if (cursorHost && typeof sid === 'string' && sid && typeof event === 'string' && event) {
     try {
       mkdirSync(join(env.dir, 'hook-state'), { recursive: true, mode: 0o700 })
-      writeFileSync(join(env.dir, 'hook-state', `${sid.replace(/[^\w.-]/g, '_')}.cursor-start`), '', { flag: 'wx', mode: 0o600 })
+      writeFileSync(join(env.dir, 'hook-state', `${`${sid}.${name}.${event}`.replace(/[^\w.-]/g, '_')}.cursor-once`), '', { flag: 'wx', mode: 0o600 })
     } catch {
-      return '' // the other install answered this start
+      return '' // the other install answered this event
     }
   }
   const out = hookReply(name, input, env)

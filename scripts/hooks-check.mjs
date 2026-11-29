@@ -102,13 +102,14 @@ for (const [event, entries] of Object.entries(copilot.hooks)) {
 }
 
 // Cursor: its own format, the command a shell string from the plugin folder. Cursor blocks an action when a permission hook
-// (preToolUse, before*) prints anything but JSON, so Thenwise registers none: a broken install must never block an edit.
-const CURSOR_EVENTS = new Set(['sessionStart', 'postToolUse', 'postToolUseFailure', 'stop', 'sessionEnd'])
+// (preToolUse, before*) exits 2 or prints anything but JSON, so Thenwise registers none: a broken install must never block
+// an edit. The one exception is beforeSubmitPrompt, the only event that carries the prompt; the hook always exits 0.
+const CURSOR_EVENTS = new Set(['sessionStart', 'beforeSubmitPrompt', 'postToolUse', 'postToolUseFailure', 'stop', 'sessionEnd'])
 const cursor = JSON.parse(readFileSync(join(ROOT, 'hooks/cursor.json'), 'utf8'))
 if (cursor.version !== 1) problems.push('cursor.json: version must be 1')
 let cursorCount = 0
 for (const [event, entries] of Object.entries(cursor.hooks)) {
-  if (/^(pre|before)/.test(event)) problems.push(`cursor.json: ${event} is a permission hook and blocks Cursor when Thenwise is broken`)
+  if (event !== 'beforeSubmitPrompt' && /^(pre|before)/.test(event)) problems.push(`cursor.json: ${event} is a permission hook and blocks Cursor when Thenwise is broken`)
   else if (!CURSOR_EVENTS.has(event)) problems.push(`cursor.json ${event}: not an event Thenwise uses`)
   for (const h of entries) {
     cursorCount++

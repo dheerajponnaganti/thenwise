@@ -196,3 +196,13 @@ test('THENWISE_SYNC=off: session start starts no sync', () => {
   assert.match(logOf(env.dir), /sync off/)
   assert.doesNotMatch(logOf(env.dir), /sync started/)
 })
+
+test('on a Node too old for Thenwise, a Cursor hook still prints JSON', () => {
+  const env = withStore()
+  const older = `data:text/javascript,Object.defineProperty(process.versions, 'node', { value: '22.15.0' })`
+  const run = (name: string) => spawnSync(process.execPath, ['--import', older, cli, 'hook', name], { input: JSON.stringify({ cursor_version: '3.32.10', session_id: 'c1', hook_event_name: name }), encoding: 'utf8', env: { ...process.env, THENWISE_HOME: env.dir, HOME: env.dir } })
+  const edit = run('plan')
+  assert.equal(edit.status, 0)
+  assert.equal(edit.stdout.trim(), '{}')
+  assert.match(JSON.parse(run('session-start').stdout).additional_context, /needs Node 22\.16/)
+})

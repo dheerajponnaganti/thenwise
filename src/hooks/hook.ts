@@ -23,7 +23,7 @@ import { checkoutTop, real, repoRoot } from '../ingest/repos.ts'
 import { parseSession } from '../ingest/transcript.ts'
 import { tighten } from '../privacy/perms.ts'
 import { activeProjects, loadShares } from '../teams/chats.ts'
-import { asksAboutThePast, compactedMark, heldHints, lateMark, pointerQuery, probesFile, READERS, resumePending, STOP_SYNC_MS, stopIdle, stopStamp, taskMark } from './entry.ts'
+import { asksAboutThePast, compactedMark, HARNESS, heldHints, lateMark, pointerQuery, probesFile, READERS, resumePending, STOP_SYNC_MS, stopIdle, stopStamp, taskMark } from './entry.ts'
 import { factLines, handoffBlock, liveLines, recordAgent } from './handoff.ts'
 import { progressLine, readProgress, readTold, running, writeProgress, writeTold } from '../core/progress.ts'
 import { addedLine, addNews, forHost, noticeLevel, readSent, recordSent, shows, takeNews } from '../core/notices.ts'
@@ -94,7 +94,10 @@ export function trimTrace(out: string, path: string): string {
       if (STRUCTURAL.has(dead[1] ?? 'phrase')) (mate(lines) ? said : done).push(oneLine(lines, `dead end (${dead[1]}): ${dead[2]}`))
     }
     else if (/^(decision|dead_end|rule|finding)$/.test(tag)) kept.push(lines.filter((l) => l.trim() !== '').join('\n'))
-    if ((tag === 'commit' || tag === 'pr') && fixed.length < 3) {
+    // A fix that never landed (a PR not merged, a commit off main or gone from git) did not fix this file.
+    const src = /^\s*date: .*\bsource: (.*)$/m.exec(entry)?.[1] ?? ''
+    const landed = tag === 'pr' ? /, merged /.test(src) : !/\((?:no longer in git|[^()]*not on main)\)$/.test(src)
+    if ((tag === 'commit' || tag === 'pr') && landed && fixed.length < 3) {
       const subject = (/^\s*link: (?:commit \S+|PR #\d+) "([^"]*)"/m.exec(entry)?.[1] ?? '').replace(/\.\.\.$/, '').trim()
       // The body's first sentence, past any Markdown heading a PR body opens with.
       const body = lines.filter((l) => /^\s*\|/.test(l)).map((l) => l.replace(/^\s*\|\s?/, '')).filter((l) => !/^#{1,6}\s/.test(l)).join(' ').replace(/\s+/g, ' ').replace(/^[-*]\s+/, '').trim()
@@ -323,6 +326,12 @@ const contextOf = (out: string): string => {
 
   return o.hookSpecificOutput?.additionalContext ?? o.additionalContext ?? o.additional_context ?? o.injectSteps?.[0]?.ephemeralMessage ?? ''
 }
+/** The reason a held edit or a stop block gave the agent, whichever tool's shape it has. */
+const reasonOf = (name: string, out: string): { kind: string; text: string } | undefined => {
+  const o = JSON.parse(out)
+  const text = o.hookSpecificOutput?.permissionDecisionReason ?? o.permissionDecisionReason ?? o.agent_message ?? o.reason ?? o.followup_message
+  return typeof text === 'string' && text ? { kind: name === 'plan' ? 'held edit' : 'stop reminder', text } : undefined
+}
 /** Copilot and Antigravity show no hook text to the person; Claude Code and Codex show a systemMessage. */
 export const showsPerson = () => !cursorHost && !process.env.COPILOT_PLUGIN_ROOT && !process.env.ANTIGRAVITY_CONVERSATION_ID
 
@@ -354,6 +363,8 @@ function taskTrapBlock(env: HookEnv, input: Record<string, any>, cwd: string): s
   const sid = input.session_id
   const prompt = input.prompt
   if (typeof sid !== 'string' || typeof prompt !== 'string' || prompt.trim().length < 20 || !cwd || !existsSync(join(env.dir, 'graph.db'))) return ''
+  // A slash command or the tool's own text is no task; a folder outside any repository has no project's past to warn of.
+  if (prompt.trimStart().startsWith('/') || HARNESS.test(prompt.trimStart()) || !repoRoot(cwd)) return ''
   try {
     mkdirSync(join(env.dir, 'hook-state'), { recursive: true, mode: 0o700 })
     writeFileSync(taskMark(env.dir, sid), '', { flag: 'wx', mode: 0o600 })
@@ -386,10 +397,10 @@ function stopProbe(env: HookEnv, input: Record<string, any>): string {
   } catch {
     return ''
   }
-  const seen = new Map<string, { file: string; sha: string; title: string; tests: string[] }>()
+  const seen = new Map<string, { file: string; id?: string; sha: string; title: string; tests: string[] }>()
   for (const l of text.split('\n')) {
     try {
-      const r = JSON.parse(l) as { file: string; fixes: { sha: string; title: string; tests: string[] }[] }
+      const r = JSON.parse(l) as { file: string; fixes: { id?: string; sha: string; title: string; tests: string[] }[] }
       for (const f of r.fixes) seen.set(f.sha, { file: r.file, ...f })
     } catch {} // an empty or torn line
   }
@@ -397,7 +408,12 @@ function stopProbe(env: HookEnv, input: Record<string, any>): string {
   writeFileSync(done, '', { mode: 0o600 })
   const fixes = [...seen.values()].slice(0, 3)
   const tests = [...new Set(fixes.flatMap((f) => f.tests))]
-  const reason = `Thenwise: before you finish, run ${tests.map((t) => `\`${t}\``).join(', ')}. You edited ${[...new Set(fixes.map((f) => f.file))].join(', ')}, where ${fixes.map((f) => `fix ${f.sha} ("${f.title}")`).join(' and ')} removed an approach that failed; these tests show it did not come back. If they pass, you are done.`
+  // A fix commit's tests are files it touched; a failed edit's test is the command that failed.
+  const isFile = (t: string) => !/\s/.test(t) && /\.\w+$/.test(t)
+  const q = (ts: string[]) => ts.map((t) => `\`${t}\``).join(', ')
+  const run = [q(tests.filter((t) => !isFile(t))), tests.some(isFile) ? `${q(tests.filter(isFile))} with the project's test command` : ''].filter(Boolean).join(', and ')
+  const what = fixes.map((f) => (f.id?.startsWith('turn:') ? `a failed edit in turn ${f.sha} ("${f.title}") added an approach that failed` : `fix ${f.sha} ("${f.title}") removed an approach that failed`)).join(' and ')
+  const reason = `Thenwise: before you finish, run ${run}. You edited ${[...new Set(fixes.map((f) => f.file))].join(', ')}, where ${what}; these tests show it did not come back. If they pass, you are done.`
   log(env, `stop probe: ${fixes.map((f) => f.sha).join(', ')}`, 'info', 'stop_probe')
 
   return cursorHost ? JSON.stringify({ followup_message: reason }) : JSON.stringify({ decision: 'block', reason })
@@ -437,7 +453,7 @@ function trapCheck(env: HookEnv, input: Record<string, any>, file: string, added
   }
   // A file whose fixes left tests: the agent runs them before it stops (see stopProbe).
   const tested = (cards ?? []).filter((c) => c.tests.length)
-  if (tested.length) appendFileSync(probesFile(env.dir, sid), `${JSON.stringify({ file: shortPath(file, cwd), fixes: tested.slice(0, 2).map((c) => ({ sha: c.sha, title: c.title, tests: c.tests.slice(0, 3) })) })}\n`, { mode: 0o600 })
+  if (tested.length) appendFileSync(probesFile(env.dir, sid), `${JSON.stringify({ file: shortPath(file, cwd), fixes: tested.slice(0, 2).map((c) => ({ id: c.id, sha: c.sha, title: c.title, tests: c.tests.slice(0, 3) })) })}\n`, { mode: 0o600 })
   for (const c of cards ?? []) {
     const hit = c.lines.find((l) => want.has(normLine(l)))
     if (!hit) continue
@@ -448,7 +464,9 @@ function trapCheck(env: HookEnv, input: Record<string, any>, file: string, added
     }
     writeFileSync(mark, '', { mode: 0o600 })
     log(env, `trap held: ${c.sha} in ${shortPath(file, cwd)}`, 'info', 'trap_held')
-    return deny(`Thenwise: this edit puts back a line that fix ${c.sha} (${c.at}, "${c.title}") removed from ${shortPath(file, cwd)}: "${hit.slice(0, 120)}". ${c.why}${c.tests.length ? ` The fix's tests: ${c.tests.join(', ')}.` : ''} If you still mean to bring it back, say why in one line and make the same edit again.`)
+    const turn = c.id.startsWith('turn:')
+    const what = turn ? `a failed edit in turn ${c.sha} (${c.at}, "${c.title}") added to` : `fix ${c.sha} (${c.at}, "${c.title}") removed from`
+    return deny(`Thenwise: this edit puts back a line that ${what} ${shortPath(file, cwd)}: "${hit.slice(0, 120)}". ${c.why}${c.tests.length ? ` ${turn ? 'The test that failed after it' : "The fix's tests"}: ${c.tests.join(', ')}.` : ''} If you still mean to bring it back, say why in one line and make the same edit again.`)
   }
 
   return ''
@@ -518,7 +536,7 @@ export function patchAdded(patch: string): Map<string, string[]> {
   for (const line of patch.split('\n')) {
     const m = /^\*\*\* (?:Add|Update) File: (.+)$/.exec(line)
     if (m) (file = m[1]!.trim()), out.set(file, [])
-    else if (/^\*\*\* /.test(line)) file = ''
+    else if (/^\*\*\* (?:Delete File:|End Patch)/.test(line)) file = ''
     else if (file && line.startsWith('+')) out.get(file)!.push(line.slice(1))
   }
 
@@ -604,7 +622,7 @@ export function runHook(name: string, input: Record<string, any>, env: HookEnv):
   const compact = name === 'session-start' && input.source === 'compact'
   if ((out || compact) && typeof sid === 'string') {
     try {
-      recordSent(env.dir, sid, compact ? `${name} compact` : name, out ? contextOf(out) : '')
+      recordSent(env.dir, sid, compact ? `${name} compact` : name, out ? contextOf(out) : '', out ? reasonOf(name, out) : undefined)
     } catch {} // the record never costs the reply
   }
 
@@ -811,7 +829,8 @@ function hookReply(name: string, input: Record<string, any>, env: HookEnv): stri
     if (name === 'plan' && typeof patch === 'string') {
       // Codex: one patch can touch several files; each gets its once-per-file hint before the edit, in one reply.
       // A line a fix removed, put back by the patch: held before anything is written.
-      for (const [f, added] of patchAdded(patch)) {
+      // At most the three files that get a hint: each check is a query, inside the hook's 5 s.
+      for (const [f, added] of [...patchAdded(patch)].slice(0, 3)) {
         const held = trapCheck(env, input, resolve(cwd || '.', f), added)
         if (held) return held
       }
@@ -825,7 +844,18 @@ function hookReply(name: string, input: Record<string, any>, env: HookEnv): stri
       const file = input.tool_input?.file_path
       if (typeof file === 'string') {
         const t = input.tool_input ?? {}
-        const added = [t.new_string, t.content, ...(Array.isArray(t.edits) ? t.edits.map((e: any) => e?.new_string) : [])].filter((x): x is string => typeof x === 'string').flatMap((x) => x.split('\n'))
+        // What the edit brings in: its new lines that were not there before (context kept from old_string, or a Write's
+        // lines already in the file on disk).
+        const minus = (before: unknown, after: unknown) => {
+          if (typeof after !== 'string') return []
+          const old = new Set(typeof before === 'string' ? before.split('\n').map(normLine) : [])
+          return after.split('\n').filter((l) => !old.has(normLine(l)))
+        }
+        let disk = ''
+        try {
+          if (typeof t.content === 'string') disk = readFileSync(file, 'utf8')
+        } catch {} // a new file
+        const added = [...minus(t.old_string, t.new_string), ...minus(disk, t.content), ...(Array.isArray(t.edits) ? t.edits.flatMap((e: any) => minus(e?.old_string, e?.new_string)) : [])]
         const held = trapCheck(env, input, file, added)
         if (held) return held
       }

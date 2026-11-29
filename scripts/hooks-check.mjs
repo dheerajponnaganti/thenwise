@@ -110,7 +110,9 @@ const cursor = JSON.parse(readFileSync(join(ROOT, 'hooks/cursor.json'), 'utf8'))
 if (cursor.version !== 1) problems.push('cursor.json: version must be 1')
 let cursorCount = 0
 for (const [event, entries] of Object.entries(cursor.hooks)) {
-  if (event === 'preToolUse' && entries.some((h) => !/Write/.test(h.matcher ?? ''))) problems.push('cursor.json: preToolUse runs only on edits')
+  // Exactly the edit tools cursorTool (src/ingest/cursor.ts) maps to Edit or Write: no other tool waits on the hook.
+  const EDITS = 'Edit,StrReplace,Write,edit_file_v2'
+  if (event === 'preToolUse' && entries.some((h) => (/^\^\((.+)\)\$$/.exec(h.matcher ?? '')?.[1] ?? '').split('|').sort().join(',') !== EDITS)) problems.push(`cursor.json: preToolUse runs on exactly ${EDITS}`)
   if (event !== 'beforeSubmitPrompt' && event !== 'preToolUse' && /^(pre|before)/.test(event)) problems.push(`cursor.json: ${event} is a permission hook and blocks Cursor when Thenwise is broken`)
   else if (!CURSOR_EVENTS.has(event)) problems.push(`cursor.json ${event}: not an event Thenwise uses`)
   for (const h of entries) {

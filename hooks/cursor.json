@@ -15,7 +15,7 @@
     ],
     "preToolUse": [
       {
-        "matcher": "^(Write|StrReplace)$",
+        "matcher": "^(Write|StrReplace|Edit|edit_file_v2)$",
         "command": "node \"${CURSOR_PLUGIN_ROOT}/dist/cli.js\" hook plan",
         "timeout": 5
       }

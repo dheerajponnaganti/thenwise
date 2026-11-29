@@ -126,3 +126,10 @@ test('a failed test dead end keeps its whole command, and the edit and turn the 
   assert.deepEqual(d.lines, ['const cache = new Map()'], 'the lines of the edit the run failed after')
   assert.match(d.text, /for "try a cache"/)
 })
+
+test('the file hint names no fix that never landed: a PR not merged, a commit off main or gone from git', () => {
+  const commit = (id: string, note: string) => `- [commit] ${id}\n   date: 2026-10-20   project: p   source: commit ${id.slice(-7)} in p${note}\n   link: commit ${id.slice(-7)} "fix(guard): hold env reads" changed p/src/guard.ts\n   | It was held as a read.`
+  const pr = (state: string) => `- [pr] pr:p#52\n   date: 2026-10-20   project: p   source: PR #52 https://example.test/pull/52, ${state}\n   link: PR #52 "fix(guard): hold env reads" touches p/src/guard.ts\n   | It was held as a read.`
+  for (const entry of [commit('commit:p:aaaaaaa', ' (not on main)'), commit('commit:p:bbbbbbb', ' (on branch try, not on main)'), commit('commit:p:ccccccc', ' (no longer in git)'), pr('OPEN'), pr('CLOSED')]) assert.ok(!trimTrace(entry, 'src/guard.ts').includes('fixed here'), entry)
+  assert.match(trimTrace(pr('merged 2026-10-21'), 'src/guard.ts'), /fixed here/)
+})

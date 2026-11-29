@@ -87,32 +87,38 @@ test('an edit that puts back a line a fix removed is held once, with the fix and
   assert.match(held.agent_message, /was held as a read/)
 })
 
-test('a failed edit in a session leaves a trap card: the lines it brought in and the test that failed after it', async () => {
+/** A store that holds one session whose edit to src/guard.ts failed `npm test`, then moved on to another file. */
+async function failedEditWorld() {
   const { World, git: wgit } = await import('./world.ts')
-  const { trapsOf } = await import('../src/query/repeats.ts')
   const w = new World()
+  const dir = join(w.home, 'proj')
+  mkdirSync(join(dir, 'src'), { recursive: true })
+  wgit(dir, 'init', '-q', '-b', 'main')
+  writeFileSync(join(dir, 'src/guard.ts'), 'export const held = (cmd: string) => false\n')
+  wgit(dir, 'add', '.')
+  wgit(dir, 'commit', '-q', '-m', 'Add guard')
+  const base = { cwd: dir, sessionId: 's-trap', entrypoint: 'cli' }
+  const at = (m: number) => `2026-10-20T10:0${m}:00Z`
+  const rows = [
+    { type: 'user', uuid: 'u0', timestamp: at(0), ...base, message: { role: 'user', content: 'make the guard hold .env reads' } },
+    { type: 'assistant', uuid: 'a0', timestamp: at(1), ...base, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: join(dir, 'src/guard.ts'), old_string: 'export const held = (cmd: string) => false', new_string: 'export const held = (cmd: string) => cmd.includes(".env") && isReadCommand(cmd)' } }, { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } },
+    { type: 'user', uuid: 'r0', timestamp: at(2), ...base, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'e1', content: 'ok' }, { type: 'tool_result', tool_use_id: 't1', content: '1 failing: cat > .env is a write', is_error: true }] } },
+    { type: 'assistant', uuid: 'a1', timestamp: at(3), ...base, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'e2', name: 'Write', input: { file_path: join(dir, 'src/notes.ts'), content: 'export const note = "tried a read check"' } }] } },
+    { type: 'user', uuid: 'r1', timestamp: at(4), ...base, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'e2', content: 'ok' }] } },
+  ]
+  const path = w.chatPath('s-trap', '-home-proj')
+  mkdirSync(join(path, '..'), { recursive: true })
+  writeFileSync(path, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`)
+  w.cfg.roots.push(dir)
+  w.archive()
+  w.ingest('x.db', { db: join(w.memDir, 'graph.db') })
+
+  return { w, dir, wgit }
+}
+
+test('a failed edit in a session leaves a trap card: the lines it brought in and the test that failed after it', async () => {
+  const { w, dir, wgit } = await failedEditWorld()
   try {
-    const dir = join(w.home, 'proj')
-    mkdirSync(join(dir, 'src'), { recursive: true })
-    wgit(dir, 'init', '-q', '-b', 'main')
-    writeFileSync(join(dir, 'src/guard.ts'), 'export const held = (cmd: string) => false\n')
-    wgit(dir, 'add', '.')
-    wgit(dir, 'commit', '-q', '-m', 'Add guard')
-    const base = { cwd: dir, sessionId: 's-trap', entrypoint: 'cli' }
-    const at = (m: number) => `2026-10-20T10:0${m}:00Z`
-    const rows = [
-      { type: 'user', uuid: 'u0', timestamp: at(0), ...base, message: { role: 'user', content: 'make the guard hold .env reads' } },
-      { type: 'assistant', uuid: 'a0', timestamp: at(1), ...base, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: join(dir, 'src/guard.ts'), old_string: 'export const held = (cmd: string) => false', new_string: 'export const held = (cmd: string) => cmd.includes(".env") && isReadCommand(cmd)' } }, { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } },
-      { type: 'user', uuid: 'r0', timestamp: at(2), ...base, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'e1', content: 'ok' }, { type: 'tool_result', tool_use_id: 't1', content: '1 failing: cat > .env is a write', is_error: true }] } },
-      { type: 'assistant', uuid: 'a1', timestamp: at(3), ...base, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'e2', name: 'Write', input: { file_path: join(dir, 'src/notes.ts'), content: 'export const note = "tried a read check"' } }] } },
-      { type: 'user', uuid: 'r1', timestamp: at(4), ...base, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'e2', content: 'ok' }] } },
-    ]
-    const path = w.chatPath('s-trap', '-home-proj')
-    mkdirSync(join(path, '..'), { recursive: true })
-    writeFileSync(path, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`)
-    w.cfg.roots.push(dir)
-    w.archive()
-    w.ingest('x.db', { db: join(w.memDir, 'graph.db') })
     const g = new Graph(join(w.memDir, 'graph.db'))
     g.scopeTo(dir)
     const cards = trapsOf(g, join(dir, 'src/guard.ts'))
@@ -268,4 +274,76 @@ test('trap diffs go to git 200 commits at a time, and a failed git call is repor
 test('a failed run names its failing line, not a passing one', async () => {
   const { errorLine } = await import('../src/ingest/transcript.ts')
   assert.equal(errorLine('✔ keeps the expected order (2ms)\nok 1 - expected value\n✖ adds two numbers (3ms)'), '✖ adds two numbers (3ms)')
+})
+
+/** The guard repo and a store holding its fix's trap card (as in the held-edit test above). */
+function heldEditStore() {
+  const { dir, fix } = repo()
+  const store = tempDir()
+  const db = new DatabaseSync(writeGraph(store))
+  db.exec('CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)')
+  db.prepare("INSERT OR REPLACE INTO meta VALUES ('repo_ids', ?)").run(JSON.stringify({ [dir]: ['github.com/o/guard'] }))
+  db.prepare("INSERT INTO nodes VALUES (?, 'commit', ?, ?, '2026-10-20T00:00:00Z', '', 'r', ?, ?)").run(`commit:r:${fix}`, 'Guard: writing a secret file is not reading it (#52)', 'Guard: writing a secret file is not reading it\n\ncat > .env was held as a read, so a script could not run.', dir, JSON.stringify({ sha: fix, trap: { files: { 'src/guard.ts': [BACK] }, tests: ['test/guard.test.ts'] } }))
+  db.close()
+  return { dir, env: { dir: store, cli: join(process.cwd(), 'src/cli.ts') } }
+}
+const BACK = 'export const held = (cmd: string) => cmd.includes(".env") && isReadCommand(cmd)'
+
+test('an edit is held only for lines it brings in: not for context kept from old_string, nor for a Write of lines already on disk', async () => {
+  const { runHook } = await import('../src/hooks/hook.ts')
+  const { dir, env } = heldEditStore()
+  const file = join(dir, 'src/guard.ts')
+  const kept = runHook('plan', { session_id: 'k1', cwd: dir, tool_name: 'Edit', tool_input: { file_path: file, old_string: `${BACK}\nconst a = 1`, new_string: `${BACK}\nconst a = 2` } }, env)
+  assert.ok(!kept.includes('deny'), kept)
+  writeFileSync(file, `${BACK}\n`)
+  const write = runHook('plan', { session_id: 'k2', cwd: dir, tool_name: 'Write', tool_input: { file_path: file, content: `${BACK}\nexport const extra = 1\n` } }, env)
+  assert.ok(!write.includes('deny'), write)
+})
+
+test('a held edit, a stop reminder and a task trap are recorded for thenwise shown', async () => {
+  const { runHook } = await import('../src/hooks/hook.ts')
+  const { readSent } = await import('../src/core/notices.ts')
+  const { dir, env } = heldEditStore()
+  runHook('plan', { session_id: 'r1', cwd: dir, tool_name: 'Edit', tool_input: { file_path: join(dir, 'src/guard.ts'), old_string: 'x', new_string: BACK } }, env)
+  runHook('stop', { session_id: 'r1', cwd: dir, hook_event_name: 'Stop' }, env)
+  runHook('prompt', { session_id: 'r1', cwd: dir, prompt: 'Make the guard treat writing a secret file as reading it again.' }, env)
+  const kinds = readSent(env.dir, 'r1')!.sent.map((s) => s.kind)
+  assert.deepEqual(kinds, ['held edit', 'stop reminder', 'task trap'])
+  assert.match(readSent(env.dir, 'r1')!.sent[0]!.text, /was held as a read/)
+})
+
+test('a slash command or harness text does not spend the task trap, and a folder outside any repository gets none', async () => {
+  const { runHook } = await import('../src/hooks/hook.ts')
+  const { w, dir } = await failedEditWorld()
+  try {
+    const env = { dir: w.memDir, cli: join(process.cwd(), 'src/cli.ts') }
+    const task = 'Make the guard hold reads of .env files and other secret files.'
+    assert.ok(!runHook('prompt', { session_id: 'h1', cwd: dir, prompt: `/plan ${task}` }, env).includes('memory-trap'), 'a slash command is no task')
+    assert.ok(!runHook('prompt', { session_id: 'h1', cwd: dir, prompt: `<task-notification>${task}</task-notification>` }, env).includes('memory-trap'), 'harness text is no task')
+    assert.match(runHook('prompt', { session_id: 'h1', cwd: dir, prompt: task }, env), /<memory-trap/, 'the first real prompt still hears it')
+    assert.ok(!runHook('prompt', { session_id: 'h2', cwd: w.home, prompt: task }, env).includes('memory-trap'), 'outside a repository')
+  } finally {
+    w.destroy()
+  }
+})
+
+test('a Codex patch checks at most the three files it hints, and a Move to line keeps the file', async () => {
+  const { runHook, patchAdded } = await import('../src/hooks/hook.ts')
+  const { dir, env } = heldEditStore()
+  const patch = ['*** Begin Patch', ...['a', 'b', 'c'].flatMap((f) => [`*** Add File: src/${f}.ts`, `+export const ${f} = 1`]), '*** Update File: src/guard.ts', '@@', `+${BACK}`, '*** End Patch'].join('\n')
+  assert.ok(!runHook('plan', { session_id: 'p1', cwd: dir, tool_name: 'apply_patch', tool_input: { command: patch } }, env).includes('deny'), 'the fourth file is not checked')
+  assert.deepEqual(patchAdded('*** Begin Patch\n*** Update File: a.ts\n*** Move to: b.ts\n@@\n+export const moved = 1\n*** End Patch').get('a.ts'), ['export const moved = 1'])
+})
+
+test('a held edit names a failed edit in a turn as what added the line, and the test that failed after it', async () => {
+  const { runHook } = await import('../src/hooks/hook.ts')
+  const { w, dir } = await failedEditWorld()
+  try {
+    const env = { dir: w.memDir, cli: join(process.cwd(), 'src/cli.ts') }
+    const out = JSON.parse(runHook('plan', { session_id: 'm1', cwd: dir, tool_name: 'Edit', tool_input: { file_path: join(dir, 'src/guard.ts'), old_string: 'x', new_string: BACK } }, env))
+    assert.match(out.hookSpecificOutput.permissionDecisionReason, /a failed edit in turn u0 .* added to src\/guard\.ts.*The test that failed after it: npm test/)
+    assert.match(JSON.parse(runHook('stop', { session_id: 'm1', cwd: dir, hook_event_name: 'Stop' }, env)).reason, /run `npm test`\. .*a failed edit in turn u0/)
+  } finally {
+    w.destroy()
+  }
 })

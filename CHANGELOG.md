@@ -14,6 +14,7 @@
 - A dead end from what happened now names what was being tried: the prompt behind the failed edit and the test command that failed. Existing stores rebuild once to add it.
 - Antigravity now gets a file's history after it reads the file, and a test's history after it runs the test. Antigravity takes no text after a tool, so Thenwise hands it over at the agent's next step.
 - The startup brief in a repository no longer names a chat from another folder, such as one run in your home folder. With no session of its own, the repository gets no "last session here" line.
+- On a Node too old for Thenwise, or when Thenwise fails to start, a Cursor hook now prints `{}` instead of nothing, and a hook that fails to start exits 0.
 - A background task's notice or a local command's output is no longer taken for a question about the past, so it gets no memory pointers.
 - A file's history now follows its repo. A second clone, a fork or a worktree in another folder sees the dead ends, failed tests and edits recorded in the others. A file in an unrelated repo with the same path no longer shows up. Thenwise knows two folders are one repo when they share a remote or a root commit, works this out at sync time, and keeps it after a folder is deleted. Existing stores rebuild once.
 

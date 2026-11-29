@@ -98,3 +98,19 @@ test('a commit that describes the dead-end feature records none; a commit about 
   assert.ok(commitDeadEnd('Do not fade in anything above the fold', 'Preloading fewer fonts made it worse.'))
   assert.equal(commitDeadEnd('Revert "Use one cache file"', ''), 'Revert "Use one cache file"')
 })
+
+test('the file hint says what failed here: a fix commit or PR gives its reason, once, and other commits give none', () => {
+  const commit = (id: string, date: string, subject: string, body: string) => `- [commit] ${id}\n   date: ${date}   project: p   source: commit x\n   link: commit ${id.slice(-7)} "${subject}" changed p/src/guard.ts\n${body.split('\n').map((l) => `   | ${l}`).join('\n')}`
+  const pr = (n: number, date: string, title: string, body: string) => `- [pr] pr:p#${n}\n   date: ${date}   project: p   source: PR #${n}\n   link: PR #${n} "${title}" touches p/src/guard.ts\n${body.split('\n').map((l) => `   | ${l}`).join('\n')}`
+  const why = 'cat > .env <<EOF was held as a read of .env, so a script that creates a .env file could not run.'
+  const out = [
+    commit('commit:p:aaaaaaa1', '2026-10-21', 'Add a guard option', 'A new option. Nothing failed.'),
+    commit('commit:p:bbbbbbb2', '2026-10-20', 'fix(guard): writing a secret file is not reading it (#52)', `${why} Writes now pass.`),
+    pr(52, '2026-10-20', 'fix(guard): writing a secret file is not reading it', `## What this changes\n${why} Writes now pass.`),
+  ].join('\n\n')
+  const h = trimTrace(out, 'src/guard.ts')
+  const lines = h.split('\n').filter((l) => l.includes('fixed here'))
+  assert.equal(lines.length, 1, h)
+  assert.match(lines[0]!, /fixed here: writing a secret file is not reading it\. cat > \.env <<EOF was held as a read/)
+  assert.ok(!h.includes('Add a guard option'), 'a commit that fixed nothing is no line')
+})

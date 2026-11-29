@@ -67,9 +67,13 @@ const mate = (e: string[]) => /^t(?:turn|sum|ses):([^/\s]+)\//.exec(idOf(e))?.[1
 // A teammate's line starts with their name.
 /** One line per text: the same commit on two branches (or a cherry-pick) says the same thing twice. */
 const uniq = (xs: string[]) => xs.filter((x, i) => xs.findIndex((y) => y.replace(/^- (?:[^:\s]+: )?\S+ \S*: /, '') === x.replace(/^- (?:[^:\s]+: )?\S+ \S*: /, '')) === i)
+// A commit or PR that fixed something in this file says what failed here, in the words of whoever fixed it.
+const FIX_SUBJECT = /^fix(?:\([^)]*\))?!?:\s*|^fix(?:es|ed)?\b/i
+const FIXES_ISSUE = /\bfix(?:es|ed)? #\d+/i
 const oneLine = (e: string[], text: string) => `- ${mate(e) ? `${mate(e)}: ` : ''}${idOf(e)} ${dateOf(e)}: ${text.replace(/\s+/g, ' ').slice(0, 160)}`
 
-/** The file hint, from the file's trace (newest first): dead ends from what happened (3 lines), curated decisions and
+/** The file hint, from the file's trace (newest first): dead ends from what happened (3 lines), up to 3 fixes made in the
+ * file (a fix commit or PR: what failed, in its own words), curated decisions and
  * dead ends in full, the Decision lines of up to 2 commits that changed the file, its last change, and teammates' dead ends
  * from what happened. Silent when the file has nothing to act on. */
 export function trimTrace(out: string, path: string): string {
@@ -78,6 +82,8 @@ export function trimTrace(out: string, path: string): string {
   const said: string[] = []
   const kept: string[] = []
   const decisions: string[] = []
+  const fixed: string[] = []
+  const fixWhy = new Set<string>()
   let last = ''
   for (const entry of out.split(/\n(?=- \[)/).filter((x) => x.startsWith('- ['))) {
     const lines = entry.split('\n')
@@ -87,6 +93,20 @@ export function trimTrace(out: string, path: string): string {
       if (STRUCTURAL.has(dead[1] ?? 'phrase')) (mate(lines) ? said : done).push(oneLine(lines, `dead end (${dead[1]}): ${dead[2]}`))
     }
     else if (/^(decision|dead_end|rule|finding)$/.test(tag)) kept.push(lines.filter((l) => l.trim() !== '').join('\n'))
+    if ((tag === 'commit' || tag === 'pr') && fixed.length < 3) {
+      const subject = (/^\s*link: (?:commit \S+|PR #\d+) "([^"]*)"/m.exec(entry)?.[1] ?? '').replace(/\.\.\.$/, '').trim()
+      // The body's first sentence, past any Markdown heading a PR body opens with.
+      const body = lines.filter((l) => /^\s*\|/.test(l)).map((l) => l.replace(/^\s*\|\s?/, '')).filter((l) => !/^#{1,6}\s/.test(l)).join(' ').replace(/\s+/g, ' ').replace(/^[-*]\s+/, '').trim()
+      if (FIX_SUBJECT.test(subject) || FIXES_ISSUE.test(body)) {
+        const why = (/^(.+?[.!?])(?=\s|$)/.exec(body)?.[1] ?? body).replace(/\.\.\.$/, '')
+        // The same fix arrives as a branch commit, its squash on main and the PR: one line for it.
+        const key = (why || subject).toLowerCase()
+        if (!fixWhy.has(key)) {
+          fixWhy.add(key)
+          fixed.push(oneLine(lines, `fixed here: ${subject.replace(FIX_SUBJECT, '').replace(/ \(#\d+\)$/, '').replace(/[\s,;:]+$/, '')}${why ? `. ${why}` : ''}`))
+        }
+      }
+    }
     if (tag === 'commit') {
       last ||= `- last changed: ${idOf(lines)} (${dateOf(lines)})`
       const d = /\bDecision:\s*(.+)/.exec(entry)?.[1]
@@ -96,7 +116,7 @@ export function trimTrace(out: string, path: string): string {
   // A teammate on this file right now goes first: it is the one thing here that is not history.
   const now = [...out.matchAll(/^now: (.+)$/gm)].map((m) => `- ${m[1]}`).join('\n')
   const tests = [...out.matchAll(/^tests: (.+)$/gm)].map((m) => `- ${m[1]}`).join('\n')
-  const body = [now, tests, uniq(done).slice(0, 3).join('\n'), ...kept, uniq(decisions).join('\n'), uniq(said).slice(0, 3).join('\n')].filter(Boolean)
+  const body = [now, tests, uniq(done).slice(0, 3).join('\n'), fixed.join('\n'), ...kept, uniq(decisions).join('\n'), uniq(said).slice(0, 3).join('\n')].filter(Boolean)
   // A last change alone gives the agent nothing to act on: git log says it too.
   if (body.length === 0) return ''
   if (last) body.splice(body.length - (said.length ? 1 : 0), 0, last)

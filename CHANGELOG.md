@@ -3,6 +3,8 @@
 ## Unreleased
 
 - File hints now carry only dead ends from what happened: a failed test, an edit that was undone, a revert, a closed PR, or one you marked. A dead end guessed from a reply's wording ("that didn't work") was often wrong, and the agent reads a file hint before it acts. Search and `thenwise tried` still find those guesses when you ask.
+- A file hint now says what failed in that file: up to three fixes made there, each a fix commit or PR in its own words. The same fix seen as a commit, its squash and its PR shows once.
+- A dead end from what happened now names what was being tried: the prompt behind the failed edit and the test command that failed. Existing stores rebuild once to add it.
 - Antigravity now gets a file's history after it reads the file, and a test's history after it runs the test. Antigravity takes no text after a tool, so Thenwise hands it over at the agent's next step.
 
 ## 0.4.0

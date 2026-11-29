@@ -11,8 +11,10 @@ import { normPath } from '../core/vault-index.ts'
 
 /** The first line of a failed run that says what went wrong, for a dead end's text: an assertion, an error or a failing test. */
 export function errorLine(out: string): string | undefined {
-  const lines = out.split('\n').map((l) => l.trim()).filter(Boolean)
-  const hit = lines.find((l) => /\b(?:AssertionError|Error|expected|assert|FAIL(?:ED)?|failing|not ok|✖)\b/i.test(l) && /[A-Za-z]{3}/.test(l) && !/^at\s/.test(l))
+  const lines = out.split('\n').map((l) => l.trim()).filter((l) => l && /[A-Za-z]{3}/.test(l) && !/^at\s/.test(l))
+  // A line that says what went wrong beats a count ("1 failing", "# fail 1"), which names nothing.
+  const count = (l: string) => /^(?:[✖✗#]\s*)?(?:fail(?:ed|ing|s)?\s*\d+|\d+\s+(?:failing|failed|tests? failed))\b/i.test(l)
+  const hit = lines.find((l) => /\b(?:AssertionError|expected|FAIL:|Error:)/.test(l) && !count(l)) ?? lines.find((l) => /\b(?:AssertionError|Error|expected|assert|FAIL(?:ED)?|failing|not ok|✖)\b/i.test(l))
 
   return hit ? hit.replace(/\s+/g, ' ').slice(0, 160) : undefined
 }

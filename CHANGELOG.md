@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- At the first prompt of a session, the agent now hears of one past failure close to the task, when there is one: a failed edit, a test that failed after an edit, or a fix that removed an approach, that shares at least three words with the task. It comes once, before the agent picks an approach, and never as a guess from a reply's wording.
 - Before an agent stops, a session that edited a file whose fixes left tests is asked once to run those tests, so a removed approach that came back in new words is caught too. Claude Code and Codex take it as a block, Cursor as a follow-up message.
 - An edit that puts back a line a fix removed is now held before it is written, once per fix and session, in Claude Code, Codex and Cursor. The agent reads which fix removed it, when, why, and the fix's tests. If it still means to bring the line back, it says why and makes the same edit again, which goes through and is logged. `thenwise traps <file>` lists a file's cards.
 - A failed edit in a session now keeps a trap card too: an edit that was later undone, or that a test failed right after, keeps the lines it brought in (masked) and the failed test command. The held edit and the stop reminder use these cards like a fix commit's, so an approach that failed and was never committed is caught the next time.

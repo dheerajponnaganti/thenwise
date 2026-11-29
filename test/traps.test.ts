@@ -120,6 +120,13 @@ test('a failed edit in a session leaves a trap card: the lines it brought in and
     assert.deepEqual(cards[0]!.lines, ['export const held = (cmd: string) => cmd.includes(".env") && isReadCommand(cmd)'])
     assert.deepEqual(cards[0]!.tests, ['npm test'])
     assert.match(cards[0]!.why, /tests failed \(npm test: 1 failing: cat > \.env is a write\) after editing .*guard\.ts/, 'the dead end says why it failed')
+    // A new session that starts a task close to it hears of it once, at its first prompt; an unrelated task does not.
+    const { runHook } = await import('../src/hooks/hook.ts')
+    const env = { dir: w.memDir, cli: join(process.cwd(), 'src/cli.ts') }
+    const first = runHook('prompt', { session_id: 'n1', cwd: dir, prompt: 'Make the guard hold reads of .env files and other secret files.' }, env)
+    assert.match(first, /<memory-trap[\s\S]*tests failed \(npm test: 1 failing: cat > \.env is a write\)[\s\S]*memory_read turn:u0/)
+    assert.ok(!runHook('prompt', { session_id: 'n1', cwd: dir, prompt: 'Make the guard hold reads of .env files and other secret files.' }, env).includes('memory-trap'), 'once per session')
+    assert.ok(!runHook('prompt', { session_id: 'n2', cwd: dir, prompt: 'Add a dark mode toggle to the settings page footer.' }, env).includes('memory-trap'), 'an unrelated task hears nothing')
   } finally {
     w.destroy()
   }

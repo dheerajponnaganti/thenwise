@@ -108,8 +108,12 @@ const hintsHeld = (i: Record<string, any>) => !!process.env.ANTIGRAVITY_CONVERSA
 export const probesFile = (dir: string, session: string) => join(dir, 'hook-state', `${session.replace(/[^\w.-]/g, '_')}.probes`)
 const probePending = (i: Record<string, any>) => typeof i.session_id === 'string' && existsSync(probesFile(resolveDataDir(), i.session_id)) && !existsSync(`${probesFile(resolveDataDir(), i.session_id)}.asked`)
 
+/** Marks the first prompt of a session: the task's start, when one past failure close to the task is worth saying. */
+export const taskMark = (dir: string, session: string) => join(dir, 'hook-state', `${session.replace(/[^\w.-]/g, '_')}.task`)
+const taskPending = (i: Record<string, any>) => typeof i.session_id === 'string' && typeof i.prompt === 'string' && i.prompt.trim().length >= 20 && !HARNESS.test(i.prompt.trimStart()) && !i.prompt.trimStart().startsWith('/') && !existsSync(taskMark(resolveDataDir(), i.session_id))
+
 export function nothingToDo(name: string, i: Record<string, any>): boolean {
-  if (name === 'prompt') return !resumePending(i) && !syncToTell() && !latePending(i) && !hintsHeld(i) && (typeof i.prompt !== 'string' || !asksAboutThePast(i.prompt))
+  if (name === 'prompt') return !resumePending(i) && !syncToTell() && !latePending(i) && !hintsHeld(i) && !taskPending(i) && (typeof i.prompt !== 'string' || !asksAboutThePast(i.prompt))
   if (name === 'read') return i.tool_name !== 'Read' || typeof i.tool_input?.file_path !== 'string'
   if (name === 'stop' || name === 'stop-failure') return stopIdle(name) && !(name === 'stop' && probePending(i))
   if (name !== 'post') return false

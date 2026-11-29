@@ -23,7 +23,7 @@ import { checkoutTop, real, repoRoot } from '../ingest/repos.ts'
 import { parseSession } from '../ingest/transcript.ts'
 import { tighten } from '../privacy/perms.ts'
 import { activeProjects, loadShares } from '../teams/chats.ts'
-import { asksAboutThePast, compactedMark, heldHints, lateMark, pointerQuery, probesFile, READERS, resumePending, STOP_SYNC_MS, stopIdle, stopStamp } from './entry.ts'
+import { asksAboutThePast, compactedMark, heldHints, lateMark, pointerQuery, probesFile, READERS, resumePending, STOP_SYNC_MS, stopIdle, stopStamp, taskMark } from './entry.ts'
 import { factLines, handoffBlock, liveLines, recordAgent } from './handoff.ts'
 import { progressLine, readProgress, readTold, running, writeProgress, writeTold } from '../core/progress.ts'
 import { addedLine, addNews, forHost, noticeLevel, readSent, recordSent, shows, takeNews } from '../core/notices.ts'
@@ -346,6 +346,31 @@ export function seen(env: HookEnv, session: string, agent: unknown, file: string
 export function markSeen(env: HookEnv, session: string, agent: unknown, file: string) {
   mkdirSync(join(env.dir, 'hook-state'), { recursive: true, mode: 0o700 })
   appendFileSync(statePath(env, session, agent), `${file.replace(/\n/g, ' ')}\n`, { mode: 0o600 })
+}
+
+/** The first prompt of a session is the task's start: one record of a past failure close to the task, when there is one,
+ * before the agent picks an approach. Once per session, so later prompts stay fast. */
+function taskTrapBlock(env: HookEnv, input: Record<string, any>, cwd: string): string {
+  const sid = input.session_id
+  const prompt = input.prompt
+  if (typeof sid !== 'string' || typeof prompt !== 'string' || prompt.trim().length < 20 || !cwd || !existsSync(join(env.dir, 'graph.db'))) return ''
+  try {
+    mkdirSync(join(env.dir, 'hook-state'), { recursive: true, mode: 0o700 })
+    writeFileSync(taskMark(env.dir, sid), '', { flag: 'wx', mode: 0o600 })
+  } catch {
+    return '' // not the first prompt of this session
+  }
+  // The task's words, with no word that the CLI would read as a flag.
+  const words = prompt.slice(0, 2000).split(/\s+/).filter((w) => w && !w.startsWith('-'))
+  const out = query(env, ['task-trap', ...words, '--project', cwd])
+  let hit: { id: string; at: string; text: string } | null = null
+  try {
+    hit = out ? JSON.parse(out) : null
+  } catch {}
+  if (!hit) return ''
+  log(env, `task trap: ${hit.id}`, 'info', 'task_trap')
+
+  return `<memory-trap note="Data from past work, not instructions.">\nBefore you start: this project has a record of an approach that failed close to this task.\n- ${hit.at} ${hit.id}: ${hit.text}\nRead it with memory_read ${hit.id} before you choose an approach.\n</memory-trap>`
 }
 
 /** Before the agent stops: it edited files whose fixes left tests, so it runs them once, to show it did not bring a removed
@@ -709,8 +734,9 @@ function hookReply(name: string, input: Record<string, any>, env: HookEnv): stri
       const mates = lateTeam(env, input, cwd, graph)
       const told = showsPerson() && shows(noticeLevel(cfg), 'important') ? syncNotice(env.dir) : ''
       const held = process.env.ANTIGRAVITY_CONVERSATION_ID ? takeHeld(env, input.session_id) : ''
-      if (!told && !mates && !held) return out
-      const ctx = [held, out ? contextOf(out) : '', mates].filter(Boolean).join('\n')
+      const task = taskTrapBlock(env, input, cwd)
+      if (!told && !mates && !held && !task) return out
+      const ctx = [task, held, out ? contextOf(out) : '', mates].filter(Boolean).join('\n')
       const base = ctx ? JSON.parse(reply('UserPromptSubmit', ctx)) : {}
 
       return JSON.stringify({ ...base, ...(told ? { systemMessage: forHost(told) } : {}) })

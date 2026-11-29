@@ -6,6 +6,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 
+import { tokenize } from '../core/tokenize.ts'
 import { normLine } from '../ingest/traps.ts'
 import type { Graph } from './engine.ts'
 
@@ -124,4 +125,27 @@ export function trapsOf(g: Graph, file: string): TrapCard[] {
   }
 
   return out
+}
+
+const STRUCTURAL = new Set(['undone', 'failed-test', 'marked', 'revert', 'closed-pr'])
+/** At the start of a task: the one record of this project's past failures that shares the most words with the task, when it
+ * shares at least three. A failed edit, a test that failed after an edit, or a fix that removed an approach; never a guess. */
+export function taskTrap(g: Graph, prompt: string): { id: string; at: string; text: string } | undefined {
+  const want = new Set(tokenize(prompt).filter((t) => t.length >= 4))
+  if (want.size < 3) return undefined
+  const rows = g.db.prepare(`SELECT id, kind, title, text, at, source, extra FROM nodes WHERE (kind = 'turn' AND extra LIKE '%"deadEndKind"%') OR (kind = 'commit' AND extra LIKE '%"trap"%')`).all() as { id: string; kind: string; title: string; text: string; at: string; source: string; extra: string }[]
+  let best: { id: string; at: string; text: string; score: number } | undefined
+  for (const r of rows) {
+    const x = JSON.parse(r.extra) as { deadEnd?: string; deadEndKind?: string; trap?: { files: Record<string, string[]> } }
+    if (r.kind === 'turn' && !STRUCTURAL.has(x.deadEndKind ?? '')) continue
+    const n = g.nodes.get(r.id)
+    if (!n || !g.inScope(n)) continue
+    const files = Object.keys(x.trap?.files ?? {})
+    const text = r.kind === 'commit' ? `${r.title}. ${r.text.split('\n').filter((l) => l.trim()).slice(0, 4).join(' ')}` : `${x.deadEnd ?? ''}`
+    const have = new Set(tokenize(`${r.title} ${text} ${files.join(' ')}`))
+    const score = [...want].filter((t) => have.has(t)).length
+    if (score >= 3 && (!best || score > best.score || (score === best.score && r.at > best.at))) best = { id: r.id, at: r.at.slice(0, 10), text: text.replace(/\s+/g, ' ').slice(0, 300), score }
+  }
+
+  return best && { id: best.id, at: best.at, text: best.text }
 }

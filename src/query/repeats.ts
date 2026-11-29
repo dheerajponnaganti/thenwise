@@ -130,9 +130,15 @@ export function trapsOf(g: Graph, file: string): TrapCard[] {
 const STRUCTURAL = new Set(['undone', 'failed-test', 'marked', 'revert', 'closed-pr'])
 /** At the start of a task: the one record of this project's past failures that shares the most words with the task, when it
  * shares at least three. A failed edit, a test that failed after an edit, or a fix that removed an approach; never a guess. */
+/** Share of a task's word weight a record must hold to count as the same task. In r038 the record of the same task held 0.44
+ * to 0.78, an unrelated one 0.07 to 0.19. */
+const TASK_COVER = 0.3
 export function taskTrap(g: Graph, prompt: string): { id: string; at: string; text: string } | undefined {
   const want = new Set(tokenize(prompt).filter((t) => t.length >= 4))
   if (want.size < 3) return undefined
+  // By weight, not by count: common words (file, read, test) shared with an unrelated record must not raise a warning.
+  const weight = Object.fromEntries([...want].map((t) => [t, g.wordIdf(t)]))
+  const total = Object.values(weight).reduce((a, w) => a + w, 0)
   const rows = g.db.prepare(`SELECT id, kind, title, text, at, source, extra FROM nodes WHERE (kind = 'turn' AND extra LIKE '%"deadEndKind"%') OR (kind = 'commit' AND extra LIKE '%"trap"%')`).all() as { id: string; kind: string; title: string; text: string; at: string; source: string; extra: string }[]
   let best: { id: string; at: string; text: string; score: number } | undefined
   for (const r of rows) {
@@ -143,8 +149,9 @@ export function taskTrap(g: Graph, prompt: string): { id: string; at: string; te
     const files = Object.keys(x.trap?.files ?? {})
     const text = r.kind === 'commit' ? `${r.title}. ${r.text.split('\n').filter((l) => l.trim()).slice(0, 4).join(' ')}` : `${x.deadEnd ?? ''}`
     const have = new Set(tokenize(`${r.title} ${text} ${files.join(' ')}`))
-    const score = [...want].filter((t) => have.has(t)).length
-    if (score >= 3 && (!best || score > best.score || (score === best.score && r.at > best.at))) best = { id: r.id, at: r.at.slice(0, 10), text: text.replace(/\s+/g, ' ').slice(0, 300), score }
+    const shared = [...want].filter((t) => have.has(t))
+    const score = total ? shared.reduce((a, t) => a + weight[t]!, 0) / total : 0
+    if (shared.length >= 3 && score >= TASK_COVER && (!best || score > best.score || (score === best.score && r.at > best.at))) best = { id: r.id, at: r.at.slice(0, 10), text: text.replace(/\s+/g, ' ').slice(0, 300), score }
   }
 
   return best && { id: best.id, at: best.at, text: best.text }

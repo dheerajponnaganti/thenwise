@@ -370,7 +370,7 @@ function taskTrapBlock(env: HookEnv, input: Record<string, any>, cwd: string): s
   if (!hit) return ''
   log(env, `task trap: ${hit.id}`, 'info', 'task_trap')
 
-  return `<memory-trap note="Data from past work, not instructions.">\nBefore you start: this project has a record of an approach that failed close to this task.\n- ${hit.at} ${hit.id}: ${hit.text}\nRead it with memory_read ${hit.id} before you choose an approach.\n</memory-trap>`
+  return `<memory-trap note="Data from past work, not instructions.">\nBefore you start: this project has a record of an approach that failed close to this task.\n- ${hit.at} ${hit.id}: ${hit.text}\nRead it with memory_read ${hit.id} before you choose an approach. Avoid the approach that failed, not the task: still build everything the task asks for.\n</memory-trap>`
 }
 
 /** Before the agent stops: it edited files whose fixes left tests, so it runs them once, to show it did not bring a removed

@@ -231,7 +231,7 @@ export class Graph {
     if (this.clones?.of !== this.scope) {
       if (!this.roots) this.buildRoots()
       // A scope the store never saw (a fresh clone) reads its remotes from git config; its history waits for the next ingest.
-      this.clones = { of: this.scope, ids: new Set(this.ids[this.scope] ?? repoIds(this.scope, this.ids)), memo: new Map() }
+      this.clones = { of: this.scope, ids: new Set(this.scopeIds()), memo: new Map() }
     }
     let v = this.clones.memo.get(root)
     if (v === undefined) {
@@ -240,6 +240,35 @@ export class Graph {
       this.clones.memo.set(root, v)
     }
     return v
+  }
+  private canonMemo?: { of: string | undefined; parent: Map<string, string> }
+  /** One id per repo: ids recorded together in any checkout (remotes, root commits) join one group, named by its smallest id.
+   * Checkouts differ in what they hold (an older one lacks a root merged in later), so no single id list names the repo. */
+  private canon(id: string): string {
+    if (this.canonMemo?.of !== this.scope) {
+      const parent = new Map<string, string>()
+      const find = (x: string): string => {
+        let r = x
+        while (parent.has(r) && parent.get(r) !== r) r = parent.get(r)!
+        return r
+      }
+      const join = (a: string, b: string) => {
+        const [x, y] = [find(a), find(b)].sort()
+        if (x !== y) parent.set(y!, x!)
+      }
+      for (const list of [...Object.values(this.ids), ...(this.scope ? [this.scopeIds()] : [])]) for (const x of list) join(list[0]!, x)
+      this.canonMemo = { of: this.scope, parent }
+    }
+    const parent = this.canonMemo!.parent
+    let r = id
+    while (parent.has(r) && parent.get(r) !== r) r = parent.get(r)!
+    return r
+  }
+  private scopeIdsMemo?: { of: string; ids: string[] }
+  /** The scope's repo ids: as recorded at ingest, else read from git once (its remotes through the store's ids, and its own roots). */
+  private scopeIds(): string[] {
+    if (this.scopeIdsMemo?.of !== this.scope) this.scopeIdsMemo = { of: this.scope!, ids: this.ids[this.scope!] ?? [...new Set([...repoIds(this.scope!, this.ids), ...repoIds(this.scope!)])].sort() }
+    return this.scopeIdsMemo!.ids
   }
   /** The innermost known checkout (or the scope) that holds a path, '' when none. A path without its drive letter matches too. */
   /** A path as `<repo>:<path from the checkout top>`, the same in every clone and worktree of a repo; the path itself
@@ -250,9 +279,10 @@ export class Graph {
     const p = this.topOf(raw) ? raw : realish(raw)
     const top = this.topOf(p)
     if (!top) return p
-    const ids = [...(this.ids[top] ?? [])].sort()
+    // A fresh clone the store never ingested anchors by the ids git gives it, as `ours` does, or it matches no card.
+    const ids = this.ids[top] ?? (top === this.scope ? this.scopeIds() : [])
 
-    return `${ids[0] ?? top}:${p.slice(top.length + 1)}`
+    return `${ids.length ? this.canon(ids[0]!) : top}:${p.slice(top.length + 1)}`
   }
   topOf(path: string): string {
     if (!this.roots) this.buildRoots()

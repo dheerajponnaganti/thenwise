@@ -120,6 +120,12 @@ test('a failed edit in a session leaves a trap card: the lines it brought in and
     assert.deepEqual(cards[0]!.lines, ['export const held = (cmd: string) => cmd.includes(".env") && isReadCommand(cmd)'])
     assert.deepEqual(cards[0]!.tests, ['npm test'])
     assert.match(cards[0]!.why, /tests failed \(npm test: 1 failing: cat > \.env is a write\) after editing .*guard\.ts/, 'the dead end says why it failed')
+    // A fresh clone the store never ingested finds the same card, by the repo's root commit.
+    const fresh = join(w.home, 'fresh')
+    wgit(w.home, 'clone', '-q', dir, fresh)
+    const g2 = new Graph(join(w.memDir, 'graph.db'))
+    g2.scopeTo(fresh)
+    assert.equal(trapsOf(g2, join(fresh, 'src/guard.ts')).length, 1, 'the card reaches a fresh clone')
     // A new session that starts a task close to it hears of it once, at its first prompt; an unrelated task does not.
     const { runHook } = await import('../src/hooks/hook.ts')
     const env = { dir: w.memDir, cli: join(process.cwd(), 'src/cli.ts') }
@@ -127,6 +133,52 @@ test('a failed edit in a session leaves a trap card: the lines it brought in and
     assert.match(first, /<memory-trap[\s\S]*tests failed \(npm test: 1 failing: cat > \.env is a write\)[\s\S]*memory_read turn:u0/)
     assert.ok(!runHook('prompt', { session_id: 'n1', cwd: dir, prompt: 'Make the guard hold reads of .env files and other secret files.' }, env).includes('memory-trap'), 'once per session')
     assert.ok(!runHook('prompt', { session_id: 'n2', cwd: dir, prompt: 'Add a dark mode toggle to the settings page footer.' }, env).includes('memory-trap'), 'an unrelated task hears nothing')
+    const common = 'Make the settings page show a dark mode toggle, a language picker and a font size slider, then write a short test after editing.'
+    assert.ok(!runHook('prompt', { session_id: 'n3', cwd: dir, prompt: common }, env).includes('memory-trap'), 'common words shared with the record are not the same task')
+  } finally {
+    w.destroy()
+  }
+})
+
+test('a trap card reaches a fresh clone whose history has a root the older checkout lacks', async () => {
+  const { World, git: wgit } = await import('./world.ts')
+  const { trapsOf } = await import('../src/query/repeats.ts')
+  const w = new World()
+  try {
+    const main = join(w.home, 'main')
+    mkdirSync(join(main, 'src'), { recursive: true })
+    wgit(main, 'init', '-q', '-b', 'main')
+    writeFileSync(join(main, 'src/x.ts'), 'export const x = 1\n')
+    wgit(main, 'add', '.')
+    wgit(main, 'commit', '-q', '-m', 'Add x')
+    const old = join(w.home, 'old')
+    wgit(w.home, 'clone', '-q', main, old)
+    wgit(old, 'remote', 'remove', 'origin') // the older checkout knows the repo only by its first root
+    wgit(main, 'checkout', '-q', '--orphan', 'other')
+    writeFileSync(join(main, 'README.md'), 'other history\n')
+    wgit(main, 'add', 'README.md')
+    wgit(main, 'commit', '-q', '-m', 'Other root')
+    wgit(main, 'checkout', '-q', 'main')
+    wgit(main, 'merge', '-q', '--allow-unrelated-histories', '-m', 'Merge other', 'other') // main now has two roots
+    const base = { cwd: old, sessionId: 's-old', entrypoint: 'cli' }
+    const rows = [
+      { type: 'user', uuid: 'o0', timestamp: '2026-10-20T10:00:00Z', ...base, message: { role: 'user', content: 'make x two' } },
+      { type: 'assistant', uuid: 'o1', timestamp: '2026-10-20T10:01:00Z', ...base, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: join(old, 'src/x.ts'), old_string: 'export const x = 1', new_string: 'export const x = one + one' } }, { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } },
+      { type: 'user', uuid: 'o2', timestamp: '2026-10-20T10:02:00Z', ...base, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'e1', content: 'ok' }, { type: 'tool_result', tool_use_id: 't1', content: '1 failing: one is not defined', is_error: true }] } },
+      { type: 'assistant', uuid: 'o3', timestamp: '2026-10-20T10:03:00Z', ...base, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'e2', name: 'Write', input: { file_path: join(old, 'src/y.ts'), content: 'export const y = 2' } }] } },
+      { type: 'user', uuid: 'o4', timestamp: '2026-10-20T10:04:00Z', ...base, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'e2', content: 'ok' }] } },
+    ]
+    const path = w.chatPath('s-old', '-home-old')
+    mkdirSync(join(path, '..'), { recursive: true })
+    writeFileSync(path, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`)
+    w.cfg.roots.push(old)
+    w.archive()
+    w.ingest('x.db', { db: join(w.memDir, 'graph.db') })
+    const fresh = join(w.home, 'fresh')
+    wgit(w.home, 'clone', '-q', main, fresh) // origin is a local path the store never saw
+    const g = new Graph(join(w.memDir, 'graph.db'))
+    g.scopeTo(fresh)
+    assert.equal(trapsOf(g, join(fresh, 'src/x.ts')).length, 1)
   } finally {
     w.destroy()
   }

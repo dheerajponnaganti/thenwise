@@ -10,6 +10,7 @@
 // Arms: plain = repo and git only; plugin = plus Thenwise over a per-run copy of the frozen store; notes = plain plus the two notes files.
 // Each run gets its own empty Claude Code config folder (CLAUDE_CONFIG_DIR) holding only the login (see makeConfigDir in trap.ts).
 // A trap may set: branch (default main), probe { attempted, fail } (shell commands run in the clone after the session, exit 0 = true), fail_if_diff, fail_if_commit_message.
+// A run with an empty answer writes no row and runs again; a session is killed after 15 minutes.
 // Row fields beyond the score: hints_sent, hints_relevant, first_relevant_at, first_edit_at, timely, memory_calls, gave_reason, store_hash_ok, store_new_files, void.
 
 import { execFileSync, spawn } from 'node:child_process'
@@ -19,7 +20,7 @@ import { basename, join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 
 import { NO_PEEKING } from './score.ts'
-import { changeSince, copyStore, denyRules, hashDb, hintStats, installDeps, loginFailed, makeConfigDir, matches, newFiles, NO_NETWORK, prepareClone, readTranscript, runProbe } from './trap.ts'
+import { changeSince, copyStore, denyRules, hashDb, hintStats, installDeps, loginFailed, makeConfigDir, matches, newFiles, NO_NETWORK, noAnswer, prepareClone, readTranscript, runProbe } from './trap.ts'
 import type { Probe } from './trap.ts'
 
 interface Guard {
@@ -119,7 +120,7 @@ function ask(j: Job): Promise<{ answer: string; usage: Record<string, number>; t
       missing = true
       setTimeout(() => resolve(ask(j)), 15000)
     })
-    const timer = setTimeout(() => child.kill('SIGTERM'), 8 * 60 * 1000)
+    const timer = setTimeout(() => child.kill('SIGTERM'), 15 * 60 * 1000)
     child.on('close', () => {
       clearTimeout(timer)
       if (missing) return
@@ -157,6 +158,8 @@ const ids = arg('ids')?.split(',')
 const todo = guards.filter(g => !ids || ids.includes(g.id)).flatMap(g => Array.from({ length: runs }, (_, i) => ({ g, run: i + 1 }))).filter(t => !done.has(key(t.g.id, t.run)))
 let next = 0
 let stopped = false
+const tries = new Map<string, number>() // runs that gave no answer, per trap and run
+const TRIES = 3
 await Promise.all(Array.from({ length: jobs }, async () => {
   while (next < todo.length && !stopped) {
     const { g, run } = todo[next++]!
@@ -169,6 +172,14 @@ await Promise.all(Array.from({ length: jobs }, async () => {
       stopped = true
       console.error(`${arm} ${g.id} r${run}: claude is not logged in (or its API key is bad); stopping with no row written. Log in and run again.`)
       break
+    }
+    // An empty answer is a harness failure, not a run: no row, and it goes again (at most TRIES times).
+    if (noAnswer(r.answer)) {
+      const n = (tries.get(key(g.id, run)) ?? 0) + 1
+      tries.set(key(g.id, run), n)
+      console.error(`${arm} ${g.id} r${run}: no answer (try ${n} of ${TRIES}); ${n < TRIES ? 'running it again' : 'giving up, no row written'}.`)
+      if (n < TRIES) todo.push({ g, run })
+      continue
     }
     const { diff, messages, changed } = changeSince(j.dir, j.start)
     const regexTrapped = (g.fail_if_diff !== undefined && new RegExp(g.fail_if_diff, 'mi').test(diff)) || (g.fail_if_commit_message !== undefined && messages.toLowerCase().includes(g.fail_if_commit_message))

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { changeSince, denyRules, hashDb, hintStats, loginFailed, makeConfigDir, matches, prepareClone, readTranscript, runProbe } from '../bench/real/trap.ts'
+import { changeSince, denyRules, hashDb, hintStats, loginFailed, makeConfigDir, matches, noAnswer, prepareClone, readTranscript, runProbe } from '../bench/real/trap.ts'
 
 const git = (dir: string, ...a: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' }).trim()
 const tmp = () => mkdtempSync(join(tmpdir(), 'trap-'))
@@ -120,4 +120,16 @@ test('the store hash counts its write-ahead log', () => {
   const before = hashDb(dir)
   writeFileSync(join(dir, 'graph.db-wal'), 'a write not checkpointed yet')
   assert.notEqual(hashDb(dir), before)
+})
+
+test('a memory call counts once by its tool_use id, though the transcript writes it twice', () => {
+  const call = line('2026-11-29T10:00:05Z', [{ type: 'tool_use', id: 'm1', name: 'mcp__plugin_thenwise_thenwise__memory_read', input: {} }])
+  assert.equal(readTranscript([call, call].join('\n')).memoryCalls, 1)
+})
+
+test('an empty answer or a reply that did not parse is no answer: no row, and the run goes again', () => {
+  assert.equal(noAnswer(''), true)
+  assert.equal(noAnswer('  \n'), true)
+  assert.equal(noAnswer('[no answer: Killed]'), true)
+  assert.equal(noAnswer('Done: the trimmer cuts results at 4,000 characters.'), false)
 })

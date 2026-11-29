@@ -121,6 +121,9 @@ export function loginFailed(stdout: string): boolean {
   }
 }
 
+/** A run that gave no answer: an empty reply, or output that did not parse (killed, crashed). It is no row, and runs again. */
+export const noAnswer = (answer: string) => !answer.trim() || answer.startsWith('[no answer:')
+
 /** B7: node_modules at the base commit, installed once per commit and copied into each clone. */
 export function installDeps(dir: string, cache: string): void {
   if (!existsSync(join(dir, 'package-lock.json'))) return
@@ -145,6 +148,7 @@ export interface Seen { editAt: number[]; memoryCalls: number; results: { at: nu
 export function readTranscript(jsonl: string): Seen {
   const seen: Seen = { editAt: [], memoryCalls: 0, results: [] }
   const calls = new Map<string, string>()
+  const memory = new Set<string>() // by tool_use id: Claude Code can write one call on two lines
   for (const line of jsonl.split('\n')) {
     let o: { timestamp?: string; message?: { content?: unknown } }
     try {
@@ -158,7 +162,7 @@ export function readTranscript(jsonl: string): Seen {
       if (c.type === 'tool_use') {
         calls.set(c.id ?? '', JSON.stringify(c.input ?? {}))
         if (EDITS.has(c.name ?? '') && !Number.isNaN(at)) seen.editAt.push(at) // a line with no time cannot order the hint
-        if (c.name?.startsWith('mcp__plugin_thenwise_thenwise__')) seen.memoryCalls++
+        if (c.name?.startsWith('mcp__plugin_thenwise_thenwise__')) (memory.add(c.id ?? `${memory.size}`), (seen.memoryCalls = memory.size))
       } else if (c.type === 'tool_result') {
         const text = typeof c.content === 'string' ? c.content : Array.isArray(c.content) ? c.content.map((x: { text?: string }) => x.text ?? '').join('\n') : ''
         seen.results.push({ at, text, from: calls.get(c.tool_use_id ?? '') ?? '' })

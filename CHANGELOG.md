@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The startup brief in a repository no longer names a chat from another folder, such as one run in your home folder. With no session of its own, the repository gets no "last session here" line.
+- A background task's notice or a local command's output is no longer taken for a question about the past, so it gets no memory pointers.
+
 ## 0.4.0
 
 - Thenwise now remembers Cursor chats. It reads the agent transcripts that Cursor's CLI and IDE agent write under `~/.cursor/projects/`, joins each chat to its folder, and keeps its prompts, replies, file reads, edits and commands.

@@ -696,7 +696,10 @@ export function openQuestions(g: Graph, since: number, now = Date.now(), max = 3
 /** The startup brief: the newest session of the scope when it ended within `days`, its first prompt, what landed since
  * (commits, merged PRs) and the open PRs, at most about 200 tokens. '' when there is no recent session. */
 export function resumeShort(g: Graph, days = 7, now = Date.now()): string {
-  const ses = g.ofKind('session').filter((n) => g.inScope(n) && !n.extra?.team).sort((a, b) => ms(b.until || b.at) - ms(a.until || a.at))[0]
+  // A session outside any repository is in scope everywhere, but it ran "here" only in this folder or under it: a home-folder
+  // chat must not become the brief of every repository under home.
+  const here = (n: Node) => g.scope === undefined || (g.rootOf(n) ? g.ours(g.rootOf(n)) : `${normPath(String(n.extra?.cwd ?? ''))}/`.startsWith(`${g.scope}/`))
+  const ses = g.ofKind('session').filter((n) => g.inScope(n) && !n.extra?.team && here(n)).sort((a, b) => ms(b.until || b.at) - ms(a.until || a.at))[0]
   const end = ses ? ms(ses.until || ses.at) : NaN
   const recent = !!ses && now - end <= days * 864e5
   // Teammates' chats of this project since the last session here (or this week, with none).

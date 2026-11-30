@@ -19,10 +19,11 @@ import { loadTombs, underFolder } from "../privacy/tombstones.js";
 import { globMatch, isOff } from "./config.js";
 import { updateGraph } from "./incremental.js";
 import { withLock } from "./lock.js";
+import { addTraps, TRAP_LOG } from "./traps.js";
 import { LOG_FORMAT, Graph, editDirs, workDirs, aliasesOf, classify, commitEdges, curatedPart, docsPart, extractRefs, fileNode, memoryPart, notesPart, parseLog, prPart, resolveClaims, resolveRefs, sessionPart, chatSuffix, sortKeys, teamChats, teamChatsPart, teamClaims, teamPart } from "./parts.js";
 import { plansPart } from "./plans.js";
 import { fetchPrs } from "./prs.js";
-import { discoverRepos, githubSlug } from "./repos.js";
+import { discoverRepos, githubSlug, repoIdsOf } from "./repos.js";
 import { chatLines, parseSession } from "./transcript.js";
 import { swapPending } from "../query/engine.js";
 export { GENERATED, datedSections } from "./parts.js";
@@ -36,14 +37,17 @@ export { GENERATED, datedSections } from "./parts.js";
 //   A commit sentence about dead ends themselves is no dead end.
 // 7 (0.3.0): turns keep their edits and test runs, for the `changes` and `tests` tables.
 // 8 (0.3.0): sessions keep their cost and its running total over time; an edit whose call failed is no edit (#78).
-export const STATE_VERSION = 10;
+// 11 (0.5.0): the meta keeps each checkout's repo ids (remotes and root commits), so clones and worktrees share a file's history. Dead ends also name the prompt and test command behind them.
+// 12 (0.5.0): a piped test run that prints a failing summary is a failed run. A failed-test dead end is a test the session
+//   left failing, on the files edited since it last passed, and its trap card keeps the failed code, the test and its output.
+export const STATE_VERSION = 12;
 /** The layout of graph.db. A store with no entry has the first layout, which is 1. */
 // 2: emoji and other symbols are indexed as words.
 // 3: the layout of 2. Thenwise 0.3.2 and older refuse a newer format, so they stop rebuilding a store a newer one wrote (#137).
 //   An update relabels a format 2 store, so this costs no rebuild.
 export const STORE_FORMAT = 3;
-/** Each repo's GitHub slug as JSON, worked out here so opening a store runs no git. */
-export const slugsOf = (repos) => JSON.stringify(Object.fromEntries(repos.map((r) => [r, githubSlug(r)]).filter(([, s]) => s).sort()));
+/** Each checkout's repo ids as JSON, worked out here so opening a store runs no git. Folders gone since keep the ids `old` (the store's last meta) has. */
+export const repoIdsMeta = (repos, cwds, old) => JSON.stringify(repoIdsOf(repos, cwds, JSON.parse(old ?? '{}')));
 /** One value from a store's meta (or ingest_state) table; undefined when the store or the key is missing. */
 function storeMeta(dbPath, key, table = 'meta') {
     const db = new DatabaseSync(dbPath, { readOnly: true });
@@ -338,7 +342,8 @@ function fullBuild(cfg, opts, dbPath) {
             sessions.push({ cwd: s.cwd, dirs: editDirs(s), key: sf.key, file: sf.file, part: sessionPart(s, sf.key, sf.sfx) });
     }
     // 2. Git commits (read only), from the configured repos and the repos the chats worked in.
-    const repos = discoverRepos(cfg.repos, sessions.flatMap((x) => [x.cwd, ...workDirs(cfg, x.dirs)]));
+    const cwds = sessions.flatMap((x) => [x.cwd, ...workDirs(cfg, x.dirs)]);
+    const repos = discoverRepos(cfg.repos, cwds);
     const trailerItems = [];
     const commits = new Map(); // full sha -> commit
     const named = namedShas(sessions.map((x) => x.part), cfg.home);
@@ -351,7 +356,10 @@ function fullBuild(cfg, opts, dbPath) {
             continue;
         }
         const main = mainShas(repo);
-        for (const c of parseLog(raw, repo, opts.until, main ?? undefined)) {
+        const recs = parseLog(raw, repo, opts.until, main ?? undefined);
+        if (!addTraps(recs, (shas) => gitOut(repo, TRAP_LOG, `${shas.join('\n')}\n`)))
+            warnings.push(`git log -p for trap cards failed in ${repo}`);
+        for (const c of recs) {
             const sha = c.node.extra.sha;
             if (commits.has(sha))
                 continue;
@@ -446,7 +454,7 @@ function fullBuild(cfg, opts, dbPath) {
         if (!g.nodes.has(e.src) || !g.nodes.has(e.dst))
             (g.edges.delete(k), DERIVED.has(e.kind) || pending.push(e));
     const excludedEval = skipped + counts.marker;
-    const meta = { sessions_in_scope: counts.in, sessions_out_of_scope: counts.out, excluded_eval_projects: excludedEval, excluded_entrypoint: counts.entry, after_cutoff: counts.empty, format: STORE_FORMAT, slugs: slugsOf(repos), ...(opts.until ? { until: opts.until } : {}) };
+    const meta = { sessions_in_scope: counts.in, sessions_out_of_scope: counts.out, excluded_eval_projects: excludedEval, excluded_entrypoint: counts.entry, after_cutoff: counts.empty, format: STORE_FORMAT, repo_ids: repoIdsMeta(repos, cwds, existsSync(dbPath) ? storeMeta(dbPath, 'repo_ids') : undefined), ...(opts.until ? { until: opts.until } : {}) };
     const state = opts.until ? null : { signature: signatureOf(cfg), roots: rootsKey(cfg), repos, files: fileRows, owners, refs: refRows, claims: claimRows, commits: [...commits].map(([sha, c]) => [sha, c.id, c.repo, c.title, c.ms]), aliases: aliasRows, pending };
     writeDb(dbPath, g, meta, state);
     return { db: dbPath, sessionsIn: counts.in, sessionsOut: counts.out, excludedEval, excludedEntrypoint: counts.entry, afterCutoff: counts.empty, warnings, mode: 'full', filesRead: files.length, ms: 0 };

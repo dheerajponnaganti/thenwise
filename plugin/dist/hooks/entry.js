@@ -14,8 +14,10 @@ export const READERS = /^(?:cat|head|tail|less|bat|sed)$/;
 // Words that ask about the past. A prompt without one gets no pointers: most prompts are about the work at hand.
 // "did you" stays out: it usually asks about this chat, and the chat already holds that answer.
 const CUE = /\b(?:why (?:did|do|does|is|was) (?:we|i|you|it)|why (?:was|were|did|has|have|had)|(?:what|how|when|where|who) did (?:we|i)|(?:did|have|had) (?:we|i)|we (?:chose|picked|tried|dropped|rejected|settled|agreed)|last time|before|earlier|we decided|remember|again|what happened|used to|previously|history of)\b|\b\d{4}-\d{2}-\d{2}\b|\b(?:PR|pull request)\s*#?\d+|(?:^|\s)#\d{1,5}\b|[\w.-]+\/[\w./-]*\.\w{1,6}\b/i;
+// Text the tool itself sends as a prompt (a background task's notice, a local command's output) is no question from the person.
+export const HARNESS = /^<(?:task-notification|local-command-|command-name|system-reminder|agent-message)/;
 /** A prompt that may want past work: a cue, and not a slash command. */
-export const asksAboutThePast = (prompt) => !!prompt.trim() && !prompt.trimStart().startsWith('/') && CUE.test(prompt.slice(0, 2000));
+export const asksAboutThePast = (prompt) => !!prompt.trim() && !prompt.trimStart().startsWith('/') && !HARNESS.test(prompt.trimStart()) && CUE.test(prompt.slice(0, 2000));
 // Search time grows with query words: 150 words took 1.3 s on a 62 MB store, past the hook's 900 ms, so long prompts lost their pointers.
 const FOCUS_WORDS = 60;
 /** The words a pointer search uses: a short prompt whole; a long one only its sentences that ask about the past,
@@ -86,15 +88,24 @@ export function stopIdle(name, now = Date.now()) {
         return false;
     }
 }
+/** Hints Antigravity got after a tool, waiting for its next model call (it takes no text after a tool). */
+export const heldHints = (dir, session) => join(dir, 'hook-state', `${session.replace(/[^\w.-]/g, '_')}.held-hints`);
+const hintsHeld = (i) => !!process.env.ANTIGRAVITY_CONVERSATION_ID && typeof i.session_id === 'string' && existsSync(heldHints(resolveDataDir(), i.session_id));
+/** The trap tests a session should run before it stops, noted by the pre-edit hook. */
+export const probesFile = (dir, session) => join(dir, 'hook-state', `${session.replace(/[^\w.-]/g, '_')}.probes`);
+const probePending = (i) => typeof i.session_id === 'string' && existsSync(probesFile(resolveDataDir(), i.session_id)) && !existsSync(`${probesFile(resolveDataDir(), i.session_id)}.asked`);
+/** Marks the first prompt of a session: the task's start, when one past failure close to the task is worth saying. */
+export const taskMark = (dir, session) => join(dir, 'hook-state', `${session.replace(/[^\w.-]/g, '_')}.task`);
+const taskPending = (i) => typeof i.session_id === 'string' && typeof i.prompt === 'string' && i.prompt.trim().length >= 20 && !HARNESS.test(i.prompt.trimStart()) && !i.prompt.trimStart().startsWith('/') && !existsSync(taskMark(resolveDataDir(), i.session_id));
 /** True when the hook has nothing to do: a Read hook for another tool, or a Bash command that prints no single file,
  * run in a folder with no plan files. Anything else goes on to the full hook, which decides exactly. */
 export function nothingToDo(name, i) {
     if (name === 'prompt')
-        return !resumePending(i) && !syncToTell() && !latePending(i) && (typeof i.prompt !== 'string' || !asksAboutThePast(i.prompt));
+        return !resumePending(i) && !syncToTell() && !latePending(i) && !hintsHeld(i) && !taskPending(i) && (typeof i.prompt !== 'string' || !asksAboutThePast(i.prompt));
     if (name === 'read')
         return i.tool_name !== 'Read' || typeof i.tool_input?.file_path !== 'string';
     if (name === 'stop' || name === 'stop-failure')
-        return stopIdle(name);
+        return stopIdle(name) && !(name === 'stop' && probePending(i));
     if (name !== 'post')
         return false;
     if (i.tool_name !== 'Bash') {

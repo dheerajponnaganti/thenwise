@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
 
 - `memory_read` of a failed session now starts with what failed: the test command, what the run printed, the test's source, the failed code, and whether it was fixed later. A session failure that a later fix commit on the same file, or a later clean run of the same test, put right says so and no longer warns.
 - The task warning now matches a past task by its whole prompt, not only the first line, so the same task in other words still hears of it. The match goes both ways: the new task must also hold most of the past prompt's own words, so a long brief no longer matches every short task that shares a few of its words.

@@ -4,6 +4,7 @@
 import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { maskSecrets } from "../core/secrets.js";
 import { ago } from "../core/time.js";
 import { globMatch, isOff } from "../ingest/config.js";
@@ -14,7 +15,7 @@ import { copilotConverter, copilotSources, projectKey } from "../ingest/copilot.
 import { markedAnswers, markedDeadEnd, markedQuestions, questionId, structural } from "../ingest/deadend.js";
 import { trigramSim } from "../capture/similar.js";
 import { isMarked } from "../ingest/parts.js";
-import { repoRoot } from "../ingest/repos.js";
+import { real, repoRoot } from "../ingest/repos.js";
 import { normPath } from "../core/vault-index.js";
 import { parseSession } from "../ingest/transcript.js";
 import { isForgotten, loadTombs } from "../privacy/tombstones.js";
@@ -30,12 +31,13 @@ const OTHERS = [
     { tool: 'Antigravity', sources: antigravitySources, convert: antigravityConverter },
     { tool: 'Cursor', sources: cursorSources, convert: cursorConverter },
 ];
-/** The checkouts of the repo a folder is in: the main one and its worktrees, read from .git/worktrees without running git. */
-export function checkouts(cwd) {
+/** The checkouts of the repo a folder is in: the main one and its worktrees, read from .git/worktrees without running git,
+ * and with `memDir`, every other checkout the store's meta gives the same repo ids (a second clone, a worktree elsewhere). */
+export function checkouts(cwd, memDir) {
     const root = repoRoot(cwd);
     if (!root)
         return [cwd];
-    const out = new Set([root, cwd]);
+    const out = new Set([root, cwd, ...(memDir ? sameRepo(root, join(memDir, 'graph.db')) : [])]);
     const wt = join(root, '.git', 'worktrees');
     try {
         for (const name of readdirSync(wt)) {
@@ -46,6 +48,25 @@ export function checkouts(cwd) {
     }
     catch { } // no worktrees
     return [...out];
+}
+/** The folders the store's meta says share a repo id with `root`; none without a store or ids. */
+function sameRepo(root, db) {
+    if (!existsSync(db))
+        return [];
+    try {
+        const d = new DatabaseSync(db, { readOnly: true });
+        try {
+            const ids = JSON.parse(d.prepare("SELECT value FROM meta WHERE key = 'repo_ids'").get()?.value ?? '{}');
+            const mine = new Set(ids[normPath(real(root))] ?? []);
+            return Object.keys(ids).filter((k) => ids[k].some((i) => mine.has(i)));
+        }
+        finally {
+            d.close();
+        }
+    }
+    catch {
+        return []; // an older store, or one being replaced
+    }
 }
 const under = (p, roots) => roots.some((r) => normPath(p) === normPath(r) || normPath(p).startsWith(`${normPath(r)}/`));
 /** The folder a Claude Code chat ran in, from the `cwd` of its first lines; '' when none shows there. */
@@ -68,7 +89,7 @@ export function headCwd(path) {
 }
 /** Chats of this project from both tools, newest first, last written within DAYS, leaving out the given session ids. */
 export function liveChats(cfg, cwd, skip = [], now = Date.now()) {
-    const roots = checkouts(cwd);
+    const roots = checkouts(cwd, cfg.memDir);
     const out = [];
     const fresh = (ms) => now - ms <= DAYS * 864e5;
     const projects = join(cfg.claudeDir, 'projects');

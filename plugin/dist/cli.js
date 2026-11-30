@@ -14,6 +14,17 @@ if (process.argv[2] === 'hook' && ['post', 'read', 'prompt', 'stop', 'stop-failu
         process.exit(0);
     }
 }
+/** Cursor's hooks: Cursor reads a hook's stdout as JSON, so a hook that cannot answer still prints `{}`. */
+async function cursorHook() {
+    if (process.argv[2] !== 'hook' || ['sync-run', 'status'].includes(process.argv[3] ?? ''))
+        return false;
+    try {
+        return typeof (await (await import("./hooks/entry.js")).hookInput()).cursor_version === 'string';
+    }
+    catch {
+        return false;
+    }
+}
 const origEmit = process.emitWarning.bind(process);
 // Silence only the SQLite ExperimentalWarning.
 process.emitWarning = ((w, ...a) => {
@@ -37,6 +48,8 @@ catch {
     if (process.argv[2] === 'hook') {
         if (process.env.ANTIGRAVITY_CONVERSATION_ID)
             console.log(JSON.stringify(process.argv[3] === 'session-start' ? { injectSteps: [{ ephemeralMessage: msg }] } : {}));
+        else if (await cursorHook())
+            console.log(JSON.stringify(process.argv[3] === 'session-start' ? { additional_context: msg } : {}));
         else if (process.argv[3] === 'session-start')
             console.log(JSON.stringify(process.env.COPILOT_PLUGIN_ROOT ? { additionalContext: msg } : { systemMessage: msg, hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: msg } }));
         process.exit(0);
@@ -103,6 +116,12 @@ catch (e) {
     console.error(`thenwise: ${msg}.${hint}`);
     if (process.env.THENWISE_DEBUG)
         console.error(err?.stack);
+    // A host that reads a hook's stdout as JSON still gets JSON, and a hook never fails the chat.
+    if (process.argv[2] === 'hook') {
+        if (process.env.ANTIGRAVITY_CONVERSATION_ID || (await cursorHook()))
+            console.log('{}');
+        process.exit(0);
+    }
     process.exit(1);
 }
 export {};

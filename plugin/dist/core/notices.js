@@ -68,12 +68,13 @@ export function takeNews(dir, level, now = Date.now()) {
     return line.length > 300 ? `${line.slice(0, 297)}...` : line;
 }
 // What went to the agent this session: one line per block, in <session>.sent.jsonl (forget and the weekly sweep remove it).
-const TAGS = ['memory-handoff', 'memory-brief', 'memory-resume', 'memory-pointers', 'memory-history', 'memory-team', 'memory-first-run'];
-const KIND = { 'memory-handoff': 'handoff', 'memory-brief': 'brief', 'memory-resume': 'resume', 'memory-pointers': 'pointers', 'memory-history': 'file hint', 'memory-team': 'teammate chat', 'memory-first-run': 'first run' };
+const TAGS = ['memory-handoff', 'memory-brief', 'memory-resume', 'memory-pointers', 'memory-history', 'memory-team', 'memory-first-run', 'memory-trap'];
+const KIND = { 'memory-handoff': 'handoff', 'memory-brief': 'brief', 'memory-resume': 'resume', 'memory-pointers': 'pointers', 'memory-history': 'file hint', 'memory-team': 'teammate chat', 'memory-first-run': 'first run', 'memory-trap': 'task trap' };
 export const sentFile = (dir, session) => join(state(dir), `${session.replace(/[^\w-]/g, '_')}.sent.jsonl`);
-/** Records each Thenwise block in a context text that went to the agent. */
-export function recordSent(dir, session, event, context) {
-    if (!session || (!context && !event.endsWith(' compact')))
+/** Records each Thenwise block in a context text that went to the agent, and a reason it read with a held edit or a stop
+ * (`reason`: kind and text). */
+export function recordSent(dir, session, event, context, reason) {
+    if (!session || (!context && !reason && !event.endsWith(' compact')))
         return;
     try {
         const lines = [];
@@ -81,6 +82,8 @@ export function recordSent(dir, session, event, context) {
             for (const m of context.matchAll(new RegExp(`<${t}[\\s\\S]*?</${t}>`, 'g')))
                 lines.push(JSON.stringify({ at: new Date().toISOString(), event, kind: KIND[t], tokens: Math.ceil(m[0].length / 4), text: m[0] }));
         }
+        if (reason?.text)
+            lines.push(JSON.stringify({ at: new Date().toISOString(), event, kind: reason.kind, tokens: Math.ceil(reason.text.length / 4), text: reason.text }));
         // A compaction takes earlier blocks out of the agent's context, so it is recorded even when it sent none.
         if (event.endsWith(' compact'))
             lines.push(JSON.stringify({ at: new Date().toISOString(), event, kind: 'compaction', tokens: 0, text: '' }));

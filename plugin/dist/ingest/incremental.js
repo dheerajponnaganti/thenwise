@@ -9,12 +9,13 @@
 //  - PRs, notes, curated notes, rules and auto-memory are small: each run builds them whole and applies the difference.
 //  - File nodes exist while an edge points at them. Links the texts state (`mentions`, `made`, `opened`) are redone for
 //    the nodes that changed and for the nodes whose references now point at something else (a new commit, PR or file).
+import { addTraps, TRAP_LOG } from "./traps.js";
 import { DatabaseSync } from 'node:sqlite';
 import { parseTrailers, syncTrailers } from "../capture/notes.js";
 import { fillSynonyms, keepWord, toks } from "../query/language.js";
 import { noteKeys, passagesOf } from "../query/passages.js";
 import { dropFacts, putFacts } from "./facts.js";
-import { DERIVED, STORE_FORMAT, slugsOf, FILE_KINDS, gitOut, loadPrInputs, mainShas, ownerRows, parseSf, shaOfFile, firstChat, HISTORY_DAYS, repoShas, rootsKey, scanSessions, signatureOf } from "./ingest.js";
+import { DERIVED, STORE_FORMAT, repoIdsMeta, FILE_KINDS, gitOut, loadPrInputs, mainShas, ownerRows, parseSf, shaOfFile, firstChat, HISTORY_DAYS, repoShas, rootsKey, scanSessions, signatureOf } from "./ingest.js";
 import { plansPart } from "./plans.js";
 import { LOG_FORMAT, MENTION_KINDS, aliasesOf, workDirs, classify, commitEdges, curatedPart, docsPart, edgeKey, extractRefs, fileNode, memoryPart, notesPart, parseLog, prPart, resolveClaims, resolveRefs, sessionPart, sortKeys, teamChats, teamChatsPart, teamClaims, teamPart } from "./parts.js";
 import { discoverRepos } from "./repos.js";
@@ -404,7 +405,7 @@ function update(db, cfg, opts, dbPath) {
     const n = {};
     for (const r of S.all('SELECT status, count(*) c FROM ingest_files GROUP BY status'))
         n[r.status] = r.c;
-    const meta = { sessions_in_scope: n.in ?? 0, sessions_out_of_scope: n.out ?? 0, excluded_eval_projects: skipped + (n.marker ?? 0), excluded_entrypoint: n.entry ?? 0, after_cutoff: n.empty ?? 0, format: STORE_FORMAT, slugs: slugsOf(repos) };
+    const meta = { sessions_in_scope: n.in ?? 0, sessions_out_of_scope: n.out ?? 0, excluded_eval_projects: skipped + (n.marker ?? 0), excluded_entrypoint: n.entry ?? 0, after_cutoff: n.empty ?? 0, format: STORE_FORMAT, repo_ids: repoIdsMeta(repos, cwds, S.get("SELECT value FROM meta WHERE key = 'repo_ids'")?.value) };
     for (const [k, v] of Object.entries(meta))
         S.run('INSERT OR REPLACE INTO meta VALUES (?,?)', k, String(v));
     return { db: dbPath, sessionsIn: meta.sessions_in_scope, sessionsOut: meta.sessions_out_of_scope, excludedEval: meta.excluded_eval_projects, excludedEntrypoint: meta.excluded_entrypoint, afterCutoff: meta.after_cutoff, warnings, mode: S.writes || fresh.length || gone.length ? 'update' : 'unchanged', filesRead: fresh.length, ms: 0 };
@@ -549,7 +550,10 @@ function applyCommits(S, cfg, repos, warnings) {
             warnings.push(`git log failed in ${repo}`);
             continue;
         }
-        for (const c of parseLog(raw, repo, undefined, main.get(repo) ?? undefined)) {
+        const recs = parseLog(raw, repo, undefined, main.get(repo) ?? undefined);
+        if (!addTraps(recs, (shas) => gitOut(repo, TRAP_LOG, `${shas.join('\n')}\n`)))
+            warnings.push(`git log -p for trap cards failed in ${repo}`);
+        for (const c of recs) {
             const sha = c.node.extra.sha;
             S.putNode(c.node);
             for (const e of commitEdges(c))

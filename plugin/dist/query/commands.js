@@ -7,6 +7,7 @@ import { isTestFile } from "../ingest/facts.js";
 import { checkoutTop } from "../ingest/repos.js";
 import { ago } from "../core/time.js";
 import { normPath } from "../core/vault-index.js";
+import { laterFix } from "./repeats.js";
 const WHY = [/\bbecause\b/i, /\bso that\b/i, /\bsince\b/i, /\bthe reason\b/i, /\bwhy:/i, /\bdecision:/i, /\bso we\b/i, /\bto avoid\b/i, /\botherwise\b/i];
 const TRIED = [/\btried\b/i, /didn'?t work/i, /\bfailed\b/i, /\bbroke\b/i, /\breverted?\b/i, /\bdead[- ]end\b/i, /\binstead\b/i, /\babandoned\b/i, /\bdropped\b/i, /\brolled back\b/i, /\bturned out\b/i, /\bwrong\b/i];
 const STRONG = /\b(why|decision|dead-end):/i;
@@ -556,13 +557,15 @@ export function trace(g, target, cap = 100, offset = 0, budget = 0) {
         const hits = s.good.slice(0, 8).sort((a, b) => ms(b.node.at) - ms(a.node.at));
         return [`trace "${target}": no file, PR, commit or note by that name; showing ${hits.length} topic matches, newest first, grouped by date`, `searched: ${s.terms.join(' ')}`, ...grouped(hits.map((h) => ({ date: h.node.at, text: result(0, h).replace(/^0\. /, '- ') })))].join('\n\n');
     }
-    const out = [`trace "${target}": ${ex.map((e) => `${e.why} -> ${label(g, e.id)}`).join('; ')}`, ...ex.filter((e) => e.id.startsWith('file:')).slice(0, 1).flatMap((e) => fileMates(g, e.id)), ...fileTests(g, ex.filter((e) => e.id.startsWith('file:')).slice(0, 3).map((e) => e.id), target), cutNote()];
+    // A file of this repo comes with the same file in its other clones and worktrees (`also`): one history.
+    const files = ex.filter((e) => e.id.startsWith('file:'));
+    const out = [`trace "${target}": ${ex.map((e) => `${e.why} -> ${label(g, e.id)}${e.also ? ` (and ${e.also.length} other checkout${e.also.length === 1 ? '' : 's'})` : ''}`).join('; ')}`, ...files.slice(0, 1).flatMap((e) => [e.id, ...(e.also ?? [])].flatMap((f) => fileMates(g, f))), ...fileTests(g, files.slice(0, 3).flatMap((e) => [e.id, ...(e.also ?? [])]), target), cutNote()];
     const items = [];
-    for (const { id } of ex.slice(0, 3)) {
+    for (const { id, also = [] } of ex.slice(0, 3)) {
         const t = g.nodes.get(id);
         const keys = [id.split('#').pop(), id.split(':').pop().slice(0, 7), t.title, ...(t.extra.aliases ?? [])].filter((k) => k.length >= 3);
-        const seen = new Set([id]);
-        const nb = (g.adj.get(id) ?? []).filter((e) => e.kind !== 'part_of' && !g.isHub(e.to) && g.inScope(g.nodes.get(e.to)) && !seen.has(e.to) && seen.add(e.to)).sort((a, b) => +offMain(g.nodes.get(a.to)) - +offMain(g.nodes.get(b.to)) || ms(g.nodes.get(b.to).at) - ms(g.nodes.get(a.to).at) || (a.to < b.to ? -1 : 1));
+        const seen = new Set([id, ...also]);
+        const nb = [id, ...also].flatMap((f) => (g.adj.get(f) ?? []).map((e) => ({ ...e, from: f }))).filter((e) => e.kind !== 'part_of' && !g.isHub(e.to) && g.inScope(g.nodes.get(e.to)) && !seen.has(e.to) && seen.add(e.to)).sort((a, b) => +offMain(g.nodes.get(a.to)) - +offMain(g.nodes.get(b.to)) || ms(g.nodes.get(b.to).at) - ms(g.nodes.get(a.to).at) || (a.to < b.to ? -1 : 1));
         if (nb.length > cap)
             out.push(`${label(g, id)} is linked to ${nb.length} items; the newest ${cap} are shown.`);
         const own = pick(g, id, []);
@@ -571,7 +574,7 @@ export function trace(g, target, cap = 100, offset = 0, budget = 0) {
         for (const e of nb.slice(0, cap)) {
             const n = g.nodes.get(e.to);
             const p = pick(g, e.to, keys);
-            const rel = e.out ? sentence(g, id, e.to, e.kind, e.extra) : sentence(g, e.to, id, e.kind, e.extra);
+            const rel = e.out ? sentence(g, e.from, e.to, e.kind, e.extra) : sentence(g, e.to, e.from, e.kind, e.extra);
             items.push({ date: n.at, text: `- [${n.kind}] ${n.id}\n   date: ${local(n.at)}   project: ${g.projectName(n)}   source: ${sourceOf(n)}\n   link: ${rel}${deadNote(n)}${p ? `\n${quoted(excerpt(p.text, 300, keys))}` : ''}` });
         }
     }
@@ -734,7 +737,10 @@ export function openQuestions(g, since, now = Date.now(), max = 3) {
 /** The startup brief: the newest session of the scope when it ended within `days`, its first prompt, what landed since
  * (commits, merged PRs) and the open PRs, at most about 200 tokens. '' when there is no recent session. */
 export function resumeShort(g, days = 7, now = Date.now()) {
-    const ses = g.ofKind('session').filter((n) => g.inScope(n) && !n.extra?.team).sort((a, b) => ms(b.until || b.at) - ms(a.until || a.at))[0];
+    // A session outside any repository is in scope everywhere, but it ran "here" only in this folder or under it: a home-folder
+    // chat must not become the brief of every repository under home.
+    const here = (n) => g.scope === undefined || (g.rootOf(n) ? g.ours(g.rootOf(n)) : `${normPath(String(n.extra?.cwd ?? ''))}/`.startsWith(`${g.scope}/`));
+    const ses = g.ofKind('session').filter((n) => g.inScope(n) && !n.extra?.team && here(n)).sort((a, b) => ms(b.until || b.at) - ms(a.until || a.at))[0];
     const end = ses ? ms(ses.until || ses.at) : NaN;
     const recent = !!ses && now - end <= days * 864e5;
     // Teammates' chats of this project since the last session here (or this week, with none).
@@ -845,7 +851,24 @@ export function get(g, id) {
     const text = p && nid !== id && full.length >= 3000 ? g.passages(nid).find((x) => x.n === Number(p[2]))?.text : full;
     // A link that only says a chat ran a command in a folder tells the reader nothing, and a busy chat has hundreds.
     const edges = (g.adj.get(nid) ?? []).filter((e) => e.kind !== 'part_of' && e.kind !== 'ran_in').slice(0, 15).map((e) => `  ${e.out ? sentence(g, nid, e.to, e.kind, e.extra) : sentence(g, e.to, nid, e.kind, e.extra)}`);
-    return [`[${n.kind}] ${id}\ndate: ${local(n.at)}   project: ${g.projectName(n)}   source: ${sourceOf(n)}\ntitle: ${n.title}`, text ?? `not recorded: ${id} has no such passage`, edges.length ? `links (first ${edges.length}):\n${edges.join('\n')}` : ''].filter(Boolean).join('\n\n');
+    return [`[${n.kind}] ${id}\ndate: ${local(n.at)}   project: ${g.projectName(n)}   source: ${sourceOf(n)}\ntitle: ${n.title}`, whatFailed(g, n), text ?? `not recorded: ${id} has no such passage`, edges.length ? `links (first ${edges.length}):\n${edges.join('\n')}` : ''].filter(Boolean).join('\n\n');
+}
+/** A session trap card's evidence, for get. It goes before the turn's text, since a tool's answer may be cut at 12,000
+ * characters. '' for any other node. */
+function whatFailed(g, n) {
+    const t = n.kind === 'turn' ? n.extra?.trap : undefined;
+    if (!t || (!t.output && !t.code && !t.test))
+        return '';
+    const rel = (f) => g.anchorOf(f).split('\0')[1] || f;
+    const fence = (x) => `~~~\n${x}\n~~~`;
+    return [
+        'What failed (the test this session left failing):',
+        ...(t.cmd ? [`command: \`${t.cmd}\``] : []),
+        ...(t.output ? [`output:\n${fence(t.output)}`] : []),
+        ...(t.test ? [`test source:\n${fence(t.test)}`] : []),
+        ...Object.entries(t.code ?? {}).map(([f, c]) => `failed code in ${rel(f)}:\n${fence(c)}`),
+        `status: ${laterFix(g, n.id) ?? 'open'}`,
+    ].join('\n');
 }
 const words = (q) => q.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 export { GOOD };

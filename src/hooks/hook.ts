@@ -579,6 +579,23 @@ export function patchAdded(patch: string): Map<string, string[]> {
 
   return out
 }
+/** The whole lines an Edit brings in once applied to the file on disk: an edit of part of a line (`a && b` to `a`) names no
+ * whole line in new_string. Nothing when the file cannot be read or an old_string is not in it. */
+function appliedLines(file: string, t: Record<string, any>, minus: (before: unknown, after: unknown) => string[]): string[] {
+  const steps: any[] = typeof t.new_string === 'string' ? [t] : Array.isArray(t.edits) ? t.edits : []
+  if (!steps.length) return []
+  try {
+    const before = readFileSync(file, 'utf8')
+    let after = before
+    for (const e of steps) {
+      if (typeof e?.old_string !== 'string' || typeof e?.new_string !== 'string' || !e.old_string || !after.includes(e.old_string)) return []
+      after = e.replace_all ? after.split(e.old_string).join(e.new_string) : after.replace(e.old_string, () => e.new_string)
+    }
+    return minus(before, after)
+  } catch {
+    return [] // a new file
+  }
+}
 /** The files a Codex apply_patch adds, updates or deletes, as written in the patch (relative to the session folder). */
 export const patchFiles = (patch: string): string[] => [...new Set([...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map((m) => m[1]!.trim()))]
 function hintBlock(env: HookEnv, input: Record<string, any>, file: string): string {
@@ -893,7 +910,7 @@ function hookReply(name: string, input: Record<string, any>, env: HookEnv): stri
         try {
           if (typeof t.content === 'string') disk = readFileSync(file, 'utf8')
         } catch {} // a new file
-        const added = [...minus(t.old_string, t.new_string), ...minus(disk, t.content), ...(Array.isArray(t.edits) ? t.edits.flatMap((e: any) => minus(e?.old_string, e?.new_string)) : [])]
+        const added = [...minus(t.old_string, t.new_string), ...minus(disk, t.content), ...(Array.isArray(t.edits) ? t.edits.flatMap((e: any) => minus(e?.old_string, e?.new_string)) : []), ...appliedLines(file, t, minus)]
         const held = trapCheck(env, input, file, added)
         if (held) return held
       }

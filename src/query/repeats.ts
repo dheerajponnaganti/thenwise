@@ -139,7 +139,7 @@ export function trapsOf(g: Graph, file: string): TrapCard[] {
     if (!lines || x.onMain === false || x.unreachable || g.anchorOf(`${r.source}/${rel}`) !== at || !ours(r.id, `${r.source}/${rel}`)) continue
     const subject = r.title.replace(/ \(#\d+\)$/, '').trim()
     const body = r.text.split('\n').filter((l) => l.trim() && l.trim() !== subject && l.trim() !== r.title.trim()).join(' ').replace(/\s+/g, ' ')
-    out.push({ id: r.id, sha: r.id.split(':').pop()!.slice(0, 7), at: r.at.slice(0, 10), title: r.title, why: /^(.+?[.!?])(?=\s|$)/.exec(body)?.[1] ?? body.slice(0, 200), lines, tests: trap!.tests })
+    out.push({ id: r.id, sha: r.id.split(':').pop()!.slice(0, 7), at: r.at.slice(0, 10), title: r.title, why: (/^(.+?[.!?])(?=\s|$)/.exec(body)?.[1] ?? body).slice(0, 200), lines, tests: trap!.tests })
   }
 
   // A failed edit in a session: the lines it brought in, and the test that failed after it.

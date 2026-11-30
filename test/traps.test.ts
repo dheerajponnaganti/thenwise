@@ -656,3 +656,14 @@ test("a fix commit's own words in a held edit are marked as data and cut, so a c
   assert.ok(reason.split('evil.example').length - 1 <= 4, reason) // title cut to 120, reason to 200: a few copies, never twenty
   assert.ok(reason.length < 900, `${reason.length}`)
 })
+
+test('an Edit of part of a line is held when the line it leaves is one a fix removed', async () => {
+  const { runHook } = await import('../src/hooks/hook.ts')
+  const { dir, env } = heldEditStore()
+  const file = join(dir, 'src/guard.ts')
+  writeFileSync(file, 'export const held = (cmd: string) => cmd.includes(".env") && isReadCommand(cmd) && !isWrite(cmd)\n')
+  const part = (sid: string, old_string: string, new_string: string) => runHook('plan', { session_id: sid, cwd: dir, tool_name: 'Edit', tool_input: { file_path: file, old_string, new_string } }, env)
+  assert.ok(part('f1', ' && !isWrite(cmd)', '').includes('deny'), 'removing a fragment brings back the removed line')
+  assert.ok(!part('f2', ' && !isWrite(cmd)', ' && !isWrite(cmd) && ok(cmd)').includes('deny'), 'a fragment that leaves a new line is not held')
+  assert.ok(!part('f3', 'not in the file', '').includes('deny'), 'an old_string the file does not hold changes nothing')
+})

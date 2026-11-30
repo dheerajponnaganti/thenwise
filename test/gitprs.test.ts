@@ -223,6 +223,7 @@ test('S4-B4: no remote, two remotes, a shallow clone, a detached head and a dele
   w.archive()
   const first = w.ingest('inc.db', { prs: undefined })
   assert.deepEqual(first.warnings, [])
+  w.full('full.db', { prs: undefined }) // a real full rebuild runs over the store it replaces, so it knows the deleted repo too
   // Clones share their commits with proj: a commit belongs to the first repo that has it.
   const titled = (t: string) => count(w, `SELECT count(*) n FROM nodes WHERE kind = 'commit' AND title = '${t}'`)
   assert.equal(titled('One more'), 1)
@@ -233,6 +234,8 @@ test('S4-B4: no remote, two remotes, a shallow clone, a detached head and a dele
   assert.equal(titled('Only in the doomed repo'), 0)
   assert.equal(titled('One more'), 1)
   assert.equal(r.mode, 'update')
+  const ids = JSON.parse(count(w, "SELECT value n FROM meta WHERE key = 'repo_ids'") as unknown as string) as Record<string, string[]>
+  assert.ok(Object.keys(ids).some((k) => k.endsWith('/doomed')), 'a deleted repo keeps its ids')
   restore()
   w.destroy()
 })

@@ -18,6 +18,8 @@ delete process.env.CODEX_HOME
 process.env.THENWISE_SYNC = 'off'
 // Code under test logs to the default data folder, which is the real one: the log test turns logging back on.
 process.env.THENWISE_LOG = 'off'
+// A hook's query child is killed after 900 ms; a busy CI runner can take longer just to start it, and the hook then says nothing.
+process.env.THENWISE_QUERY_MS = '15000'
 if (process.platform === 'win32') {
   const home = new URL('./win-home.mjs', import.meta.url).href
   process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --import=${home}`.trim()

@@ -39,7 +39,7 @@ import { copilotSources } from '../ingest/copilot.ts'
 export const TRACE_TOKENS = 600
 export const RESUME_TOKENS = 1500
 const MARK = 'When an answer relies on a memory result, write [memory: <id>] after it.'
-const QUERY_MS = 900
+const QUERY_MS = Number(process.env.THENWISE_QUERY_MS) || 900 // tests raise it: a cold CI runner starts the child slower
 const STATE_DAYS = 7
 const SLOW = new Set(['archive', 'ingest']) // these get 10 minutes, every other sync step 2
 

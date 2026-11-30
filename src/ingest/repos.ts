@@ -131,6 +131,12 @@ export function rootCommits(dir: string, ms = 10_000): string[] {
   return git(dir, ['rev-list', '--max-parents=0', 'HEAD'], ms).split('\n').filter(Boolean)
 }
 
+/** A deleted path spelled as its real path would have been: the nearest folder that still exists is resolved (macOS /tmp is /private/tmp). */
+const realGone = (p: string): string => {
+  const d = dirname(p)
+  return existsSync(d) || d === p ? join(real(d), basename(p)) : join(realGone(d), basename(p))
+}
+
 /** Each checkout's repo ids, keyed by its folder as search spells project roots (real path, forward slashes): every repo, and
  * the checkout of every chat folder (a worktree takes its main repo's ids). A folder gone since keeps the ids `old` has for it. */
 export function repoIdsOf(repos: string[], cwds: string[], old: Record<string, string[]> = {}): Record<string, string[]> {
@@ -138,7 +144,7 @@ export function repoIdsOf(repos: string[], cwds: string[], old: Record<string, s
   const gone = Object.keys(old).filter((k) => !existsSync(k))
   for (const d of new Set([...repos, ...cwds.filter(Boolean)])) {
     if (!existsSync(d)) {
-      const p = normPath(resolve(d))
+      const p = normPath(realGone(resolve(d)))
       for (const k of gone) if (p === k || p.startsWith(`${k}/`)) out[k] = old[k]!
       continue
     }

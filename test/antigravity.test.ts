@@ -209,3 +209,22 @@ test('a slash command typed in Antigravity is not stored as a question; a prompt
   assert.deepEqual(convert(user('/compact focus on the cache')), [])
   assert.equal(convert(user('/Users/me/repo/a.ts: why is this split'))[0].message.content, '/Users/me/repo/a.ts: why is this split')
 })
+
+test('Antigravity gets a file hint at its next model call, because it takes no text after a tool', async () => {
+  const { writeGraph } = await import('./mcp-fixture.ts')
+  const { DatabaseSync } = await import('node:sqlite')
+  const home = mkdtempSync(join(tmpdir(), 'tw-agy-held-'))
+  const data = join(home, 'data')
+  writeGraph(data)
+  const db = new DatabaseSync(join(data, 'graph.db'))
+  db.prepare("UPDATE nodes SET extra = json_set(extra, '$.deadEndKind', 'revert') WHERE id = 'turn:t1'").run()
+  db.close()
+  const env = { ...process.env, HOME: home, USERPROFILE: home, THENWISE_HOME: data, THENWISE_SYNC: 'off', ANTIGRAVITY_CONVERSATION_ID: 'c1' }
+  const run = (name: string, input: object) => spawnSync(process.execPath, ['--no-warnings', resolve('src/cli.ts'), 'hook', name], { input: JSON.stringify(input), encoding: 'utf8', env })
+  const at = { workspacePaths: ['/x/p'] }
+  const read = run('read', hook({ ...at, toolCall: { name: 'view_file', args: { AbsolutePath: '/x/p/src/cache.ts' } } }))
+  assert.deepEqual(JSON.parse(read.stdout), {}, 'nothing after the tool: Antigravity would reject it')
+  const next = JSON.parse(run('prompt', hook({ ...at, invocationNum: 2 })).stdout)
+  assert.match(next.injectSteps[0].ephemeralMessage, /<memory-history file="src\/cache\.ts"[\s\S]*dead end \(revert\)/)
+  assert.deepEqual(JSON.parse(run('prompt', hook({ ...at, invocationNum: 3 })).stdout), {}, 'delivered once')
+})

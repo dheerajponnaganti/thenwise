@@ -32,7 +32,7 @@ The handoff skips the store: at session start, `src/hooks/handoff.ts` reads the 
 | `src/ingest/copilot.ts` | `copilotSources`, `copilotConverter`, `asClaudeTool`, `claudeHookInput` | Copilot CLI chats and hook input, turned into Claude Code's format so one reader serves both |
 | `src/ingest/plans.ts` | `snapshotPlan`, `plansPart` | Keeps every version of a plan file before it is overwritten |
 | `src/ingest/config.ts` | `loadConfig`, `loadConfigSafe`, `isOff` | Reads and validates `config.json`, and answers whether a project is paused |
-| `src/ingest/repos.ts` | `repoRoot`, `projectRoot`, `discoverRepos` | Maps folders and worktrees to the project they belong to |
+| `src/ingest/repos.ts` | `repoRoot`, `projectRoot`, `discoverRepos`, `repoIds` | Maps folders and worktrees to the project they belong to, and finds the ids (remotes, root commits) that make two clones one repo |
 | `src/ingest/prs.ts` | `fetchPrs` | Pull requests through `gh`, when the user turned them on |
 | `src/ingest/lock.ts` | `withLock` | One writer at a time on the data folder |
 | `src/core/secrets.ts` | `maskSecrets`, `maskDeep`, `MASK_VERSION` | Removes secrets from text before anything is stored |

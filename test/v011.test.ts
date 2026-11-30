@@ -39,12 +39,12 @@ test('R11-H1: an edit put back three turns later is an undone dead end, naming b
   assert.equal(turnOf(p, 'u-0').extra.deadEnd, undefined)
 })
 
-test('R11-H2 R11-B2: tests that fail after an edit, then work on another file, is a failed-test dead end; a failure alone is not', () => {
+test('R11-H2 R11-B2: a test that fails after an edit and never passes again in the session is a failed-test dead end; red then green is not', () => {
   const p = part(chat('f', [{ prompt: 'change a', edits: [['/x/p/src/a.ts', 'x', 'y']], test: 'fail' }, { prompt: 'try b instead', edits: [['/x/p/src/b.ts', 'p', 'q']] }]), 'f')
-  assert.equal(turnOf(p, 'f-1').extra.deadEndKind, 'failed-test')
-  assert.match(String(turnOf(p, 'f-1').extra.deadEnd), /tests failed after editing src\/a\.ts; moved on to src\/b\.ts/)
+  assert.equal(turnOf(p, 'f-0').extra.deadEndKind, 'failed-test')
+  assert.match(String(turnOf(p, 'f-0').extra.deadEnd), /^test failed: 1 failing \(npm test\) after editing src\/a\.ts$/)
   const quiet = part(chat('g', [{ prompt: 'change a', edits: [['/x/p/src/a.ts', 'x', 'y']], test: 'fail' }, { prompt: 'explain the failure' }]), 'g')
-  assert.ok(quiet.nodes.every((n) => !n.extra.deadEnd))
+  assert.equal(turnOf(quiet, 'g-0').extra.deadEndKind, 'failed-test', 'a session that ends red keeps its failure')
   const fixed = part(chat('k', [{ prompt: 'change a', edits: [['/x/p/src/a.ts', 'x', 'y']], test: 'fail' }, { prompt: 'fix a', edits: [['/x/p/src/a.ts', 'y', 'z']], test: 'pass' }, { prompt: 'now b', edits: [['/x/p/src/b.ts', 'p', 'q']] }]), 'k')
   assert.ok(fixed.nodes.every((n) => !n.extra.deadEnd), 'fixed and green, then other work: no dead end')
 })
@@ -70,10 +70,16 @@ test('R11-H5: the hint puts what happened first, then curated notes, commit deci
     entry('commit', 'commit:p:c2', '2026-10-05', 'Older change'),
   ].join('\n\n')
   const h = trimTrace(out, 'src/a.ts')
-  const order = ['undone edit to src/a.ts', 'decision:d1', 'decision: keep a single writer', 'last changed: commit:p:c3', 'dead end (phrase)'].map((x) => h.indexOf(x))
+  const order = ['undone edit to src/a.ts', 'decision:d1', 'decision: keep a single writer', 'last changed: commit:p:c3'].map((x) => h.indexOf(x))
   assert.ok(order.every((x) => x > 0), h)
   assert.deepEqual([...order].sort((a, b) => a - b), order)
+  assert.ok(!h.includes('dead end (phrase)'), 'a phrase match is about half right: the agent reads this hint before it acts')
   assert.ok(h.length < 600 * 4)
+})
+
+test('a file whose only dead end is a phrase match gets no hint from it', () => {
+  const out = `- [turn] turn:p\n   date: 2026-10-09   project: p   source: x\n   dead end (automatic, phrase): it did not work\n   | talk`
+  assert.equal(trimTrace(out, 'src/a.ts'), '')
 })
 
 test('R11-H4: thenwise deadend writes an active note that the next ingest gives to tried', () => {

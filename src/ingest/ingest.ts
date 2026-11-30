@@ -24,11 +24,12 @@ import { globMatch, isOff } from './config.ts'
 import type { Config } from './config.ts'
 import { updateGraph } from './incremental.ts'
 import { withLock } from './lock.ts'
+import { addTraps, TRAP_LOG } from './traps.ts'
 import { LOG_FORMAT, Graph, editDirs, workDirs, aliasesOf, classify, commitEdges, curatedPart, docsPart, extractRefs, fileNode, memoryPart, notesPart, parseLog, prPart, resolveClaims, resolveRefs, sessionPart, chatSuffix, sortKeys, teamChats, teamChatsPart, teamClaims, teamPart } from './parts.ts'
 import type { Claim, GEdge, Look, PrInput, SessionPart, Status } from './parts.ts'
 import { plansPart } from './plans.ts'
 import { fetchPrs } from './prs.ts'
-import { discoverRepos, githubSlug } from './repos.ts'
+import { discoverRepos, githubSlug, repoIdsOf } from './repos.ts'
 import { chatLines, parseSession } from './transcript.ts'
 import type { Session } from './transcript.ts'
 import { swapPending } from '../query/engine.ts'
@@ -71,15 +72,18 @@ export interface IngestOptions {
 //   A commit sentence about dead ends themselves is no dead end.
 // 7 (0.3.0): turns keep their edits and test runs, for the `changes` and `tests` tables.
 // 8 (0.3.0): sessions keep their cost and its running total over time; an edit whose call failed is no edit (#78).
-export const STATE_VERSION = 10
+// 11 (0.5.0): the meta keeps each checkout's repo ids (remotes and root commits), so clones and worktrees share a file's history. Dead ends also name the prompt and test command behind them.
+// 12 (0.5.0): a piped test run that prints a failing summary is a failed run. A failed-test dead end is a test the session
+//   left failing, on the files edited since it last passed, and its trap card keeps the failed code, the test and its output.
+export const STATE_VERSION = 12
 /** The layout of graph.db. A store with no entry has the first layout, which is 1. */
 // 2: emoji and other symbols are indexed as words.
 // 3: the layout of 2. Thenwise 0.3.2 and older refuse a newer format, so they stop rebuilding a store a newer one wrote (#137).
 //   An update relabels a format 2 store, so this costs no rebuild.
 export const STORE_FORMAT = 3
 
-/** Each repo's GitHub slug as JSON, worked out here so opening a store runs no git. */
-export const slugsOf = (repos: string[]) => JSON.stringify(Object.fromEntries(repos.map((r) => [r, githubSlug(r)]).filter(([, s]) => s).sort()))
+/** Each checkout's repo ids as JSON, worked out here so opening a store runs no git. Folders gone since keep the ids `old` (the store's last meta) has. */
+export const repoIdsMeta = (repos: string[], cwds: string[], old: string | undefined) => JSON.stringify(repoIdsOf(repos, cwds, JSON.parse(old ?? '{}')))
 
 /** One value from a store's meta (or ingest_state) table; undefined when the store or the key is missing. */
 function storeMeta(dbPath: string, key: string, table = 'meta'): string | undefined {
@@ -383,7 +387,8 @@ function fullBuild(cfg: Config, opts: IngestOptions, dbPath: string): IngestResu
   }
 
   // 2. Git commits (read only), from the configured repos and the repos the chats worked in.
-  const repos = discoverRepos(cfg.repos, sessions.flatMap((x) => [x.cwd, ...workDirs(cfg, x.dirs)]))
+  const cwds = sessions.flatMap((x) => [x.cwd, ...workDirs(cfg, x.dirs)])
+  const repos = discoverRepos(cfg.repos, cwds)
   const trailerItems: TrailerItem[] = []
   const commits = new Map<string, { id: string; repo: string; title: string; ms: number }>() // full sha -> commit
   const named = namedShas(sessions.map((x) => x.part), cfg.home)
@@ -396,7 +401,9 @@ function fullBuild(cfg: Config, opts: IngestOptions, dbPath: string): IngestResu
       continue
     }
     const main = mainShas(repo)
-    for (const c of parseLog(raw, repo, opts.until, main ?? undefined)) {
+    const recs = parseLog(raw, repo, opts.until, main ?? undefined)
+    if (!addTraps(recs, (shas) => gitOut(repo, TRAP_LOG, `${shas.join('\n')}\n`))) warnings.push(`git log -p for trap cards failed in ${repo}`)
+    for (const c of recs) {
       const sha = c.node.extra.sha as string
       if (commits.has(sha)) continue
       commits.set(sha, { id: c.node.id, repo, title: c.node.title, ms: Date.parse(c.node.at) })
@@ -476,7 +483,7 @@ function fullBuild(cfg: Config, opts: IngestOptions, dbPath: string): IngestResu
   const pending: GEdge[] = []
   for (const [k, e] of g.edges) if (!g.nodes.has(e.src) || !g.nodes.has(e.dst)) (g.edges.delete(k), DERIVED.has(e.kind) || pending.push(e))
   const excludedEval = skipped + counts.marker
-  const meta = { sessions_in_scope: counts.in, sessions_out_of_scope: counts.out, excluded_eval_projects: excludedEval, excluded_entrypoint: counts.entry, after_cutoff: counts.empty, format: STORE_FORMAT, slugs: slugsOf(repos), ...(opts.until ? { until: opts.until } : {}) }
+  const meta = { sessions_in_scope: counts.in, sessions_out_of_scope: counts.out, excluded_eval_projects: excludedEval, excluded_entrypoint: counts.entry, after_cutoff: counts.empty, format: STORE_FORMAT, repo_ids: repoIdsMeta(repos, cwds, existsSync(dbPath) ? storeMeta(dbPath, 'repo_ids') : undefined), ...(opts.until ? { until: opts.until } : {}) }
   const state = opts.until ? null : { signature: signatureOf(cfg), roots: rootsKey(cfg), repos, files: fileRows, owners, refs: refRows, claims: claimRows, commits: [...commits].map(([sha, c]) => [sha, c.id, c.repo, c.title, c.ms]), aliases: aliasRows, pending }
   writeDb(dbPath, g, meta, state)
 

@@ -10,6 +10,7 @@
 //  - File nodes exist while an edge points at them. Links the texts state (`mentions`, `made`, `opened`) are redone for
 //    the nodes that changed and for the nodes whose references now point at something else (a new commit, PR or file).
 
+import { addTraps, TRAP_LOG } from './traps.ts'
 import { DatabaseSync } from 'node:sqlite'
 import type { StatementSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
@@ -19,7 +20,7 @@ import { fillSynonyms, keepWord, toks } from '../query/language.ts'
 import { noteKeys, passagesOf } from '../query/passages.ts'
 import { dropFacts, putFacts } from './facts.ts'
 import type { Config } from './config.ts'
-import { ALL_REFS, DERIVED, STORE_FORMAT, slugsOf, FILE_KINDS, gitOut, loadPrInputs, mainShas, ownerRows, parseSf, shaOfFile, firstChat, HISTORY_DAYS, repoShas, rootsKey, scanSessions, sha256, signatureOf } from './ingest.ts'
+import { ALL_REFS, DERIVED, STORE_FORMAT, repoIdsMeta, FILE_KINDS, gitOut, loadPrInputs, mainShas, ownerRows, parseSf, shaOfFile, firstChat, HISTORY_DAYS, repoShas, rootsKey, scanSessions, sha256, signatureOf } from './ingest.ts'
 import type { IngestOptions, IngestResult, SessionFile } from './ingest.ts'
 import { plansPart } from './plans.ts'
 import { LOG_FORMAT, MENTION_KINDS, aliasesOf, workDirs, classify, commitEdges, curatedPart, docsPart, edgeKey, extractRefs, fileNode, memoryPart, notesPart, parseLog, prPart, resolveClaims, resolveRefs, sessionPart, sortKeys, teamChats, teamChatsPart, teamClaims, teamPart } from './parts.ts'
@@ -384,7 +385,7 @@ function update(db: DatabaseSync, cfg: Config, opts: IngestOptions, dbPath: stri
   }
   const n: Record<string, number> = {}
   for (const r of S.all('SELECT status, count(*) c FROM ingest_files GROUP BY status')) n[r.status] = r.c
-  const meta = { sessions_in_scope: n.in ?? 0, sessions_out_of_scope: n.out ?? 0, excluded_eval_projects: skipped + (n.marker ?? 0), excluded_entrypoint: n.entry ?? 0, after_cutoff: n.empty ?? 0, format: STORE_FORMAT, slugs: slugsOf(repos) }
+  const meta = { sessions_in_scope: n.in ?? 0, sessions_out_of_scope: n.out ?? 0, excluded_eval_projects: skipped + (n.marker ?? 0), excluded_entrypoint: n.entry ?? 0, after_cutoff: n.empty ?? 0, format: STORE_FORMAT, repo_ids: repoIdsMeta(repos, cwds, S.get("SELECT value FROM meta WHERE key = 'repo_ids'")?.value) }
   for (const [k, v] of Object.entries(meta)) S.run('INSERT OR REPLACE INTO meta VALUES (?,?)', k, String(v))
 
   return { db: dbPath, sessionsIn: meta.sessions_in_scope, sessionsOut: meta.sessions_out_of_scope, excludedEval: meta.excluded_eval_projects, excludedEntrypoint: meta.excluded_entrypoint, afterCutoff: meta.after_cutoff, warnings, mode: S.writes || fresh.length || gone.length ? 'update' : 'unchanged', filesRead: fresh.length, ms: 0 }
@@ -512,7 +513,9 @@ function applyCommits(S: Store, cfg: Config, repos: string[], warnings: string[]
       warnings.push(`git log failed in ${repo}`)
       continue
     }
-    for (const c of parseLog(raw, repo, undefined, main.get(repo) ?? undefined)) {
+    const recs = parseLog(raw, repo, undefined, main.get(repo) ?? undefined)
+    if (!addTraps(recs, (shas) => gitOut(repo, TRAP_LOG, `${shas.join('\n')}\n`))) warnings.push(`git log -p for trap cards failed in ${repo}`)
+    for (const c of recs) {
       const sha = c.node.extra.sha as string
       S.putNode(c.node)
       for (const e of commitEdges(c)) S.putEdge(e)

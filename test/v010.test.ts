@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 
 import { asksAboutThePast, nothingToDo, pointerQuery } from '../src/hooks/entry.ts'
@@ -86,4 +88,22 @@ test('the skill line sends why questions to memory before git: a tool that runs 
   const description = /^description: (.*)$/m.exec(readFileSync(resolve('skills/thenwise/SKILL.md'), 'utf8'))![1]!
   assert.match(description, /before grep or git log/)
   assert.match(description, /why something is the way it is/)
+})
+
+test('the startup brief in a repository never names a session from another folder outside any repository', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'tw-brief-repo-'))
+  execFileSync('git', ['init', '-q', repo])
+  const home = mkdtempSync(join(tmpdir(), 'tw-brief-home-')) // a real folder outside any repository, as a home folder is
+  const other = new Graph(writeGraph(tempDir(), '', home))
+  other.scopeTo(repo)
+  assert.equal(c.resumeShort(other, 7, Date.parse('2026-10-08T12:00:00Z')), '', 'a home-folder chat is not the last session here')
+  const own = new Graph(writeGraph(tempDir(), '', realpathSync(repo)))
+  own.scopeTo(repo)
+  assert.match(c.resumeShort(own, 7, Date.parse('2026-10-08T12:00:00Z')), /^last session here: .*ses:s1/)
+})
+
+test('a background task notice or a local command is no question about the past', () => {
+  assert.equal(asksAboutThePast('<task-notification>\n<summary>why did the build fail before</summary>'), false)
+  assert.equal(asksAboutThePast('<local-command-stdout>why did we change it</local-command-stdout>'), false)
+  assert.equal(asksAboutThePast('why did we change the cache before?'), true)
 })

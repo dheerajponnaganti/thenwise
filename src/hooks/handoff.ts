@@ -5,6 +5,7 @@
 import { spawnSync } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 
 import { maskSecrets } from '../core/secrets.ts'
 import { ago } from '../core/time.ts'
@@ -16,7 +17,7 @@ import { copilotConverter, copilotSources, projectKey } from '../ingest/copilot.
 import { markedAnswers, markedDeadEnd, markedQuestions, questionId, structural } from '../ingest/deadend.ts'
 import { trigramSim } from '../capture/similar.ts'
 import { isMarked } from '../ingest/parts.ts'
-import { repoRoot } from '../ingest/repos.ts'
+import { real, repoRoot } from '../ingest/repos.ts'
 import { normPath } from '../core/vault-index.ts'
 import { parseSession, type Session } from '../ingest/transcript.ts'
 import { isForgotten, loadTombs } from '../privacy/tombstones.ts'
@@ -45,11 +46,12 @@ export interface LiveChat {
   cwd?: string // known up front for Copilot chats
 }
 
-/** The checkouts of the repo a folder is in: the main one and its worktrees, read from .git/worktrees without running git. */
-export function checkouts(cwd: string): string[] {
+/** The checkouts of the repo a folder is in: the main one and its worktrees, read from .git/worktrees without running git,
+ * and with `memDir`, every other checkout the store's meta gives the same repo ids (a second clone, a worktree elsewhere). */
+export function checkouts(cwd: string, memDir?: string): string[] {
   const root = repoRoot(cwd)
   if (!root) return [cwd]
-  const out = new Set([root, cwd])
+  const out = new Set([root, cwd, ...(memDir ? sameRepo(root, join(memDir, 'graph.db')) : [])])
   const wt = join(root, '.git', 'worktrees')
   try {
     for (const name of readdirSync(wt)) {
@@ -59,6 +61,23 @@ export function checkouts(cwd: string): string[] {
   } catch {} // no worktrees
 
   return [...out]
+}
+
+/** The folders the store's meta says share a repo id with `root`; none without a store or ids. */
+function sameRepo(root: string, db: string): string[] {
+  if (!existsSync(db)) return []
+  try {
+    const d = new DatabaseSync(db, { readOnly: true })
+    try {
+      const ids = JSON.parse((d.prepare("SELECT value FROM meta WHERE key = 'repo_ids'").get() as { value: string } | undefined)?.value ?? '{}') as Record<string, string[]>
+      const mine = new Set(ids[normPath(real(root))] ?? [])
+      return Object.keys(ids).filter((k) => ids[k]!.some((i) => mine.has(i)))
+    } finally {
+      d.close()
+    }
+  } catch {
+    return [] // an older store, or one being replaced
+  }
 }
 
 const under = (p: string, roots: string[]) => roots.some((r) => normPath(p) === normPath(r) || normPath(p).startsWith(`${normPath(r)}/`))
@@ -81,8 +100,8 @@ export function headCwd(path: string): string {
 }
 
 /** Chats of this project from both tools, newest first, last written within DAYS, leaving out the given session ids. */
-export function liveChats(cfg: Pick<Config, 'claudeDir' | 'home'>, cwd: string, skip: string[] = [], now = Date.now()): LiveChat[] {
-  const roots = checkouts(cwd)
+export function liveChats(cfg: Pick<Config, 'claudeDir' | 'home'> & { memDir?: string }, cwd: string, skip: string[] = [], now = Date.now()): LiveChat[] {
+  const roots = checkouts(cwd, cfg.memDir)
   const out: LiveChat[] = []
   const fresh = (ms: number) => now - ms <= DAYS * 864e5
   const projects = join(cfg.claudeDir, 'projects')

@@ -15,6 +15,16 @@ if (process.argv[2] === 'hook' && ['post', 'read', 'prompt', 'stop', 'stop-failu
   }
 }
 
+/** Cursor's hooks: Cursor reads a hook's stdout as JSON, so a hook that cannot answer still prints `{}`. */
+async function cursorHook(): Promise<boolean> {
+  if (process.argv[2] !== 'hook' || ['sync-run', 'status'].includes(process.argv[3] ?? '')) return false
+  try {
+    return typeof (await (await import('./hooks/entry.ts')).hookInput()).cursor_version === 'string'
+  } catch {
+    return false
+  }
+}
+
 const origEmit = process.emitWarning.bind(process) as (w: unknown, ...a: unknown[]) => void
 // Silence only the SQLite ExperimentalWarning.
 process.emitWarning = ((w: unknown, ...a: unknown[]) => {
@@ -35,6 +45,7 @@ try {
   // Hooks stay quiet, except at session start: a system message is what the user sees, the context is what Claude sees.
   if (process.argv[2] === 'hook') {
     if (process.env.ANTIGRAVITY_CONVERSATION_ID) console.log(JSON.stringify(process.argv[3] === 'session-start' ? { injectSteps: [{ ephemeralMessage: msg }] } : {}))
+    else if (await cursorHook()) console.log(JSON.stringify(process.argv[3] === 'session-start' ? { additional_context: msg } : {}))
     else if (process.argv[3] === 'session-start') console.log(JSON.stringify(process.env.COPILOT_PLUGIN_ROOT ? { additionalContext: msg } : { systemMessage: msg, hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: msg } }))
     process.exit(0)
   }
@@ -99,5 +110,10 @@ try {
   logger('cli').error('failed', { cmd: process.argv[2], code: err?.code, ...errFields(e) })
   console.error(`thenwise: ${msg}.${hint}`)
   if (process.env.THENWISE_DEBUG) console.error(err?.stack)
+  // A host that reads a hook's stdout as JSON still gets JSON, and a hook never fails the chat.
+  if (process.argv[2] === 'hook') {
+    if (process.env.ANTIGRAVITY_CONVERSATION_ID || (await cursorHook())) console.log('{}')
+    process.exit(0)
+  }
   process.exit(1)
 }

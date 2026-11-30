@@ -24,6 +24,7 @@ Thenwise 1.0 works in every major coding tool the way it works in Claude Code to
 | **0.2.0** | GitHub Copilot CLI, OpenAI Codex and Google Antigravity, with a handoff between them |
 | **0.3.0** | A memory of what each chat did: test history before an edit and after a run, decisions rechecked when their files change, rule proposals from repeated dead ends, a digest, what the chats cost, the code of a past day, and a project handed over in one file |
 | **0.4.0** | Cursor, its CLI and its app: chats, hooks, failed test runs and the handoff |
+| **0.4.1** | Agents stop repeating what already failed: a record of each failure, an edit that brings it back held once, a reminder to rerun the test before stopping, and a warning when a task meets an old failure |
 | **1.0** | Every listed tool working as well as Claude Code, one memory across them, and mixed-tool teams |
 
 ## Have a say
